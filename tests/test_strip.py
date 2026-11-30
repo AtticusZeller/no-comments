@@ -205,7 +205,8 @@ def test_verify_strip_detects_typescript_code_changes(repo, capsys, before, afte
         ("function f(x: number, y: number,) {}", "function f(x: number, y: number) {}"),
         ("type X = { readonly a: number, };", "type X = { readonly a: number };"),
         ("type X = [number, string,];", "type X = [number, string];"),
-        ("type X = Box<number, string,>;", "type X = Box<number, string>;"),
+        ("function id<T,>(x: T) { return x; }", "function id<T>(x: T) { return x; }"),
+        ("const a = [1]; f(...a,);", "const a = [1]; f(...a);"),
         ("const [x,,] = values;", "const [x,,] = values;"),
         ('export * from "x" with { mode: "test", };', 'export * from "x" with { mode: "test" };'),
     ],
@@ -228,6 +229,13 @@ def test_verify_strip_accepts_equivalent_ts_line_breaks_and_optional_commas(
         ("const x = [1,,2];", "const x = [1,2];"),
         ("const [x,,] = values;", "const [x,] = values;"),
         ("const x = (1, 2);", "const x = (2);"),
+        ("declare class C<T> {} new C<number>();", "declare class C<T> {} new C<number,>();"),
+        ("declare function id<T>(x: T): T; id<number>(1);", "declare function id<T>(x: T): T; id<number,>(1);"),
+        ("type Box<T> = T; type X = Box<number>;", "type Box<T> = T; type X = Box<number,>;"),
+        ("function f(...a: number[]) {}", "function f(...a: number[],) {}"),
+        ("const a = [1]; const [...rest] = a;", "const a = [1]; const [...rest,] = a;"),
+        ("const a = { x: 1 }; const {...rest} = a;", "const a = { x: 1 }; const {...rest,} = a;"),
+        ("const a = [1]; let rest: number[]; [...rest] = a;", "const a = [1]; let rest: number[]; [...rest,] = a;"),
     ],
 )
 def test_verify_strip_detects_ts_asi_and_meaningful_commas(repo, capsys, before, after):
@@ -235,3 +243,23 @@ def test_verify_strip_detects_ts_asi_and_meaningful_commas(repo, capsys, before,
     repo.commit()
     repo.write("a.ts", after + "\n")
     assert run(capsys) == (1, "a.ts: code changed\n")
+
+
+@pytest.mark.parametrize("operator", ["++", "--"])
+@pytest.mark.parametrize("separator", ["\n", "\r", "\r\n", "\u2028", "\u2029"])
+def test_verify_strip_accepts_line_break_before_prefix_update(repo, capsys, operator, separator):
+    before = f"let a = 1, b = 2;\na /* note{separator} */{operator}b;\n"
+    after = f"let a = 1, b = 2;\na{separator}{operator}b;\n"
+    repo.write("a.ts", before)
+    repo.commit()
+    assert main(["audit", "a.ts"]) == 0
+    assert "a.ts:2:3: NC001 comment not allowed:" in capsys.readouterr().out
+    repo.write("a.ts", after)
+    assert run(capsys) == (0, "")
+
+
+@pytest.mark.parametrize("statement", ["a ++b;", "a /* note\n */++;", "(a /* note\n */++b);"])
+def test_update_recovery_does_not_accept_invalid_syntax(repo, capsys, statement):
+    repo.write("a.ts", f"let a = 1, b = 2;\n{statement}\n")
+    assert main(["audit", "a.ts"]) == 2
+    assert "could not parse TypeScript" in capsys.readouterr().err

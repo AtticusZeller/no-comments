@@ -434,6 +434,48 @@ def test_verify_strip_detects_suppression_moved_to_another_statement(repo, capsy
     assert "compiler directive changed: @ts-ignore" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("directive", ["// @ts-expect-error", "// @ts-ignore", "/* @ts-ignore */"])
+@pytest.mark.parametrize("separator", ["\n", "\r\n", "\u2028"])
+def test_verify_strip_compares_all_tokens_covered_by_suppression(repo, capsys, directive, separator):
+    before = f'declare function f(x: number): void;{separator}{directive}{separator}'
+    repo.write("a.ts", before + 'f("wrong");\n')
+    repo.commit()
+    repo.write("a.ts", before + f'f({separator} "wrong");\n')
+    assert main(["verify-strip"]) == 1
+    assert "compiler directive changed: @ts-" in capsys.readouterr().out
+
+
+def test_verify_strip_allows_suppression_to_skip_blank_and_line_comment_rows(repo, capsys):
+    head = "declare function f(x: number): void;\n// @ts-expect-error\n"
+    repo.write("a.ts", head + '\n// note\n/* same line */ f("wrong");\n')
+    repo.commit()
+    repo.write("a.ts", head + 'f("wrong");\n')
+    assert main(["verify-strip"]) == 0
+    assert not capsys.readouterr().out
+
+
+def test_strip_removes_inactive_jsx_runtime_lookalike(repo, capsys):
+    code = "const x = <div />;\n"
+    path = repo.write("a.tsx", "/** Prose mentions @jsxRuntime choices. */\n" + code)
+    repo.commit()
+    assert main(["audit", "a.tsx"]) == 0
+    repo.write("audit.txt", capsys.readouterr().out)
+    repo.write("review.txt", "a.tsx:1:1 | DELETE | prose | - | -\n")
+    assert main(["strip", "review.txt", "--audit", "audit.txt"]) == 0
+    assert path.read_text() == code
+    assert main(["verify-strip"]) == 0
+
+
+def test_verify_strip_detects_jsx_runtime_override_revealed_by_deletion(repo, capsys):
+    code = "const x = <div />;\n"
+    first = "/** @jsxRuntime automatic */\n"
+    repo.write("a.tsx", first + "/** Prose mentions @jsxRuntime choices. */\n" + code)
+    repo.commit()
+    repo.write("a.tsx", first + code)
+    assert main(["verify-strip"]) == 1
+    assert "compiler directive changed: @jsxRuntime" in capsys.readouterr().out
+
+
 def test_verify_strip_detects_reordered_file_type_check_switches(repo, capsys):
     repo.write("a.ts", "// @ts-check\n// @ts-nocheck\nconst x = 1;\n")
     repo.commit()
