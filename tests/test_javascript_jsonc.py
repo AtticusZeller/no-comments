@@ -93,7 +93,7 @@ def test_javascript_reports_inactive_and_lookalike_directives(repo, capsys):
         "// global window\n"
         "const view = <p />;\n"
         "// @ts-check\n"
-        "/** @jsx h */\n",
+        "/* @jsx h */\n",
     )
     assert main(["audit", "source.js"]) == 0
     assert [line.partition(": NC001")[0] for line in findings(capsys)] == [
@@ -117,7 +117,7 @@ def test_javascript_type_jsdoc_is_allowed_but_cannot_be_stripped(repo, capsys):
     for action, suggestion in [("DELETE", "-"), ("KEEP", "// KEEP: external")]:
         repo.write("review.txt", f"{name}:2:1 | {action} | obsolete | - | {suggestion}\n")
         assert main(["strip", "review.txt", "--audit", "audit.txt"]) == 2
-        assert "JSDoc @param" in capsys.readouterr().err
+        assert "compiler directive JSDoc" in capsys.readouterr().err
         assert sample.read_text() == source
     for changed in (
         f"{anchor}\n{code}",
@@ -126,10 +126,10 @@ def test_javascript_type_jsdoc_is_allowed_but_cannot_be_stripped(repo, capsys):
     ):
         sample.write_text(changed)
         assert main(["verify-strip", name]) == 1
-        assert "compiler directive changed: JSDoc @param" in capsys.readouterr().out
+        assert "compiler directive changed: JSDoc" in capsys.readouterr().out
     sample.write_text(source.replace(jsdoc, f"{jsdoc}\n// ordinary"))
     assert main(["verify-strip", name]) == 1
-    assert "compiler directive changed: JSDoc @param" in capsys.readouterr().out
+    assert "compiler directive changed: JSDoc" in capsys.readouterr().out
     sample.write_text(source + "// ordinary after the declaration\n")
     assert main(["verify-strip", name]) == 0
 
@@ -144,21 +144,20 @@ def test_javascript_jsdoc_tags_and_ordinary_documentation_are_distinct(repo, cap
         "function get() { return entry; }\n"
         "/** Documents the entry with {@link get}. */\n"
         "module.exports = { entry, get };\n"
+        "/** Documents the entry. */\n"
     )
     sample = repo.stage(name, source)
-    expected = [
-        f"{name}:6:1: NC001 comment not allowed: /** Documents the entry with {{@link get}}. */"
-    ]
+    expected = [f"{name}:8:1: NC001 comment not allowed: /** Documents the entry. */"]
     assert main(["check", name]) == 1
     assert findings(capsys) == expected
     repo.commit()
     assert main(["audit", name]) == 0
     assert findings(capsys) == expected
     repo.write("audit.txt", expected[0] + "\n")
-    repo.write("review.txt", f"{name}:6:1 | DELETE | obsolete | - | -\n")
+    repo.write("review.txt", f"{name}:8:1 | DELETE | obsolete | - | -\n")
     assert main(["strip", "review.txt", "--audit", "audit.txt"]) == 0
     assert main(["verify-strip", name]) == 0
-    assert sample.read_text() == source.replace("/** Documents the entry with {@link get}. */\n", "")
+    assert sample.read_text() == source.removesuffix("/** Documents the entry. */\n")
 
 
 def test_jsdoc_attachment_ignores_newlines_inside_another_block_comment(repo, capsys):
@@ -171,7 +170,7 @@ def test_jsdoc_attachment_ignores_newlines_inside_another_block_comment(repo, ca
     detached = f"{prefix} {jsdoc}\n{code}"
     sample.write_text(detached)
     assert main(["verify-strip", name]) == 1
-    assert "compiler directive changed: JSDoc @param" in capsys.readouterr().out
+    assert "compiler directive changed: JSDoc" in capsys.readouterr().out
     assert main(["audit", name]) == 0
     entries = findings(capsys)
     assert len(entries) == 1
@@ -179,7 +178,7 @@ def test_jsdoc_attachment_ignores_newlines_inside_another_block_comment(repo, ca
     location = entries[0].partition(": NC001")[0]
     repo.write("review.txt", f"{location} | DELETE | obsolete | - | -\n")
     assert main(["strip", "review.txt", "--audit", "audit.txt"]) == 2
-    assert "rewriting would change compiler directive JSDoc @param" in capsys.readouterr().err
+    assert "rewriting would change compiler directive JSDoc" in capsys.readouterr().err
     assert sample.read_text() == detached
 
 
@@ -205,11 +204,11 @@ def test_jsdoc_type_tags_in_prose_and_backticks_are_conservatively_protected(rep
     repo.write("audit.txt", "")
     repo.write("review.txt", f"{name}:1:1 | DELETE | obsolete | - | -\n")
     assert main(["strip", "review.txt", "--audit", "audit.txt"]) == 2
-    assert "JSDoc @param" in capsys.readouterr().err
+    assert "compiler directive JSDoc" in capsys.readouterr().err
     assert sample.read_text() == source
     sample.write_text(code + typed)
     assert main(["verify-strip", name]) == 1
-    assert "compiler directive changed: JSDoc @param" in capsys.readouterr().out
+    assert "compiler directive changed: JSDoc" in capsys.readouterr().out
 
 
 def test_inline_jsdoc_type_tag_protects_the_entire_block(repo, capsys):
@@ -224,7 +223,32 @@ def test_inline_jsdoc_type_tag_protects_the_entire_block(repo, capsys):
     assert findings(capsys) == []
     sample.write_text(sample.read_text().replace("Echo value.", "Return value."))
     assert main(["verify-strip", name]) == 1
-    assert "JSDoc @param" in capsys.readouterr().out
+    assert "compiler directive changed: JSDoc" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "body",
+    [r"@\u0070aram {string} s", r"@par\u0061m {string} s", r"@\u{70}aram {string} s", r"path\name"],
+)
+def test_jsdoc_with_backslash_is_protected_without_decoding(repo, capsys, body):
+    name = "echo.mjs"
+    comment = f"/** {body} */"
+    code = "export function echo(s) { return s; }\n"
+    sample = repo.stage(name, f"{comment}\n{code}")
+    assert main(["check", name]) == 0
+    assert findings(capsys) == []
+    repo.commit()
+    assert main(["audit", name]) == 0
+    assert findings(capsys) == []
+    repo.write("audit.txt", "")
+    repo.write("review.txt", f"{name}:1:1 | DELETE | obsolete | - | -\n")
+    assert main(["strip", "review.txt", "--audit", "audit.txt"]) == 2
+    assert "compiler directive JSDoc" in capsys.readouterr().err
+    assert sample.read_text() == f"{comment}\n{code}"
+    for changed in (code, f"{comment}\r\n{code}"):
+        sample.write_bytes(changed.encode())
+        assert main(["verify-strip", name]) == 1
+        assert "compiler directive changed: JSDoc" in capsys.readouterr().out
 
 
 def test_jsdoc_verify_protects_exact_trivia_on_both_sides(repo, capsys):
@@ -237,7 +261,7 @@ def test_jsdoc_verify_protects_exact_trivia_on_both_sides(repo, capsys):
     for before, after in (("\u2028", "\n"), ("\n", "\u2028"), ("\n", "\r\n"), ("\n", "\n\n")):
         sample.write_bytes(f"{prefix}{before}{jsdoc}{after}{code}".encode())
         assert main(["verify-strip", name]) == 1
-        assert "JSDoc @param" in capsys.readouterr().out
+        assert "compiler directive changed: JSDoc" in capsys.readouterr().out
 
 
 def test_verify_strip_rejects_package_type_change_even_without_javascript_diff(repo, capsys):
@@ -248,12 +272,40 @@ def test_verify_strip_rejects_package_type_change_even_without_javascript_diff(r
     package.write_text('{"type":"module","name":"fixture"}\n')
     for paths in ([], [name], ["nested/example.js"]):
         assert main(["verify-strip", *paths]) == 1
-        assert f"{name}: code changed (package.json type changed: commonjs -> module)" in capsys.readouterr().out
+        assert f"{name}: code changed (package.json changed)" in capsys.readouterr().out
     package.write_text('{"name":"new-name","type":"commonjs"}\n')
-    assert main(["verify-strip"]) == 0
+    assert main(["verify-strip"]) == 1
+    assert "package.json changed" in capsys.readouterr().out
     package.unlink()
     assert main(["verify-strip"]) == 1
-    assert "package.json type changed: commonjs -> unspecified" in capsys.readouterr().out
+    assert "package.json changed" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "before, after",
+    [(None, "{}\n"), ("{}\n", None), ("{}\n", "{invalid\n"), ("{}\n", "{ }\n")],
+    ids=["added", "deleted", "invalid", "formatting"],
+)
+def test_verify_strip_rejects_package_manifest_changes_without_parsing(repo, capsys, before, after):
+    name = "nested/package.json"
+    script = "nested/example.js"
+    repo.write("package.json", '{"type":"module"}\n')
+    repo.write(script, "console.log(typeof module);\n")
+    if before is not None:
+        repo.write(name, before)
+    repo.commit()
+    if before is None and after is not None:
+        repo.write(name, after)
+        assert main(["verify-strip"]) == 0
+        assert main(["verify-strip", name]) == 1
+        assert "package.json changed" in capsys.readouterr().out
+    if after is None:
+        (repo.root / name).unlink()
+    else:
+        repo.stage(name, after)
+    for paths in ([], [script], [name]):
+        assert main(["verify-strip", *paths]) == 1
+        assert f"{name}: code changed (package.json changed)" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
@@ -316,7 +368,7 @@ def test_annex_b_check_and_verify_read_the_package_for_each_snapshot(repo, capsy
     assert "HTML comments are not allowed in JavaScript modules" in capsys.readouterr().err
     repo.write(name, source.removeprefix("<!-- note\n"))
     assert main(["verify-strip", "--base", target, name]) == 1
-    assert "package.json type changed: module -> commonjs" in capsys.readouterr().out
+    assert "package.json changed" in capsys.readouterr().out
     assert main(["verify-strip", "--base", base, name]) == 0
     package.write_text('{"type":"module"}\n')
     assert main(["verify-strip", "--base", target, name]) == 2
@@ -496,6 +548,9 @@ def test_ordinary_json_is_not_treated_as_jsonc(repo, capsys, name):
     repo.write(name, '{"x": 1}\n')
     repo.commit()
     repo.stage(name, '{"x": 2 /* not in scope */}\n')
-    for command in ("check", "audit", "verify-strip"):
+    for command in ("check", "audit"):
         assert main([command, name]) == 0
+        assert findings(capsys) == []
+    if name != "package.json":
+        assert main(["verify-strip", name]) == 0
         assert findings(capsys) == []

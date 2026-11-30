@@ -64,13 +64,11 @@ def package_files(path: Path) -> Iterator[Path]:
             yield parent / "package.json"
 
 
-def read_package_file(path: Path) -> bytes | None:
+def _read_package_file(path: Path) -> bytes | None:
     return path.read_bytes() if path.is_file() else None
 
 
-def package_type(data: bytes | None) -> str | None:
-    if data is None:
-        return None
+def _package_type(data: bytes) -> str | None:
     try:
         package = json.loads(data.decode("utf-8-sig"))
     except (ValueError, RecursionError):
@@ -87,13 +85,13 @@ def _javascript_language(path: Path, read_package: Callable[[Path], bytes | None
         data = read_package(candidate)
         if data is not None:
             return {"module": "javascript-module", "commonjs": "javascript-script"}.get(
-                package_type(data) or "", "javascript"
+                _package_type(data) or "", "javascript"
             )
     return "javascript"
 
 
 def source_language(
-    path: Path, data: bytes, read_package: Callable[[Path], bytes | None] = read_package_file
+    path: Path, data: bytes, read_package: Callable[[Path], bytes | None] = _read_package_file
 ) -> str | None:
     if path.suffix == ".js":
         return _javascript_language(path, read_package)

@@ -4,12 +4,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from no_comments.detect import (
-    effective_shebang,
-    package_type,
-    read_package_file,
-    source_language,
-)
+from no_comments.detect import effective_shebang, source_language
 from no_comments.diff import _git_bytes, git, snapshot_packages
 from no_comments.langs import ParseError, jsonc, python, shell, typescript
 
@@ -23,7 +18,6 @@ DOCSTRING_HINT = (
 class StripReport:
     changed: list[str] = field(default_factory=list)
     directives: dict[str, list[str]] = field(default_factory=dict)
-    package_changes: dict[str, str] = field(default_factory=dict)
     removed_docstrings: list[tuple[str, int, str]] = field(default_factory=list)
 
 
@@ -105,34 +99,32 @@ def _changed_paths(base: str) -> list[str]:
         "--no-textconv",
         base,
         "--",
-
     )
     return [path for path in listed.decode("utf-8", "replace").split("\0") if path]
-
-
-def _compare_package_type(base: str, root: Path, path: str, report: StripReport) -> None:
-    before = package_type(_base_blob(base, path))
-    after = package_type(read_package_file(root / path))
-    if before != after:
-        report.changed.append(path)
-        report.package_changes[path] = f"{before or 'unspecified'} -> {after or 'unspecified'}"
 
 
 def verify(base: str, files: Sequence[str]) -> StripReport:
     git("rev-parse", "--verify", f"{base}^{{commit}}")
     root = Path(git("rev-parse", "--show-toplevel").strip()).resolve()
-    changed_paths = _changed_paths(base)
-    paths = changed_paths
+    paths = _changed_paths(base)
+    changed_packages = [path for path in paths if Path(path).name == "package.json"]
+    if changed_packages:
+        return StripReport(changed=changed_packages)
     if files:
         paths = [
             os.path.relpath(Path(name).absolute().parent.resolve() / Path(name).name, root)
             for name in files
         ]
+        new_packages = [
+            path
+            for path in dict.fromkeys(paths)
+            if Path(path).name == "package.json"
+            and (root / path).is_file()
+            and not _git_bytes("ls-tree", "--full-tree", base, "--", path)
+        ]
+        if new_packages:
+            return StripReport(changed=new_packages)
     report = StripReport()
-    for path in dict.fromkeys(path for path in [*changed_paths, *paths] if Path(path).name == "package.json"):
-        _compare_package_type(base, root, path, report)
-    if report.package_changes:
-        return report
     packages = snapshot_packages(base, paths)
     for path in paths:
         disk = root / path
@@ -199,8 +191,8 @@ def run_verify_strip(base: str, files: Sequence[str]) -> int:
     for path in report.changed:
         directives = report.directives.get(path)
         details = ""
-        if package_change := report.package_changes.get(path):
-            details = f" (package.json type changed: {package_change})"
+        if Path(path).name == "package.json":
+            details = " (package.json changed)"
         elif directives:
             details = f" (compiler directive changed: {', '.join(directives)})"
         print(f"{path}: code changed{details}")

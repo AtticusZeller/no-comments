@@ -63,13 +63,6 @@ _PRAGMA_LABELS = {
     "jsximportsource": "jsxImportSource",
     "jsxruntime": "jsxRuntime",
 }
-_JSDOC_TAGS = {
-    "arg", "argument", "augments", "callback", "class", "constructor", "deprecated",
-    "enum", "extends", "implements", "import", "internal", "overload", "override",
-    "param", "private", "prop", "property", "protected", "public", "readonly", "return",
-    "returns", "satisfies", "template", "this", "type", "typedef",
-}
-_JSDOC_TAG = re.compile(r"@(" + "|".join(sorted(_JSDOC_TAGS)) + r")(?![\w$-])")
 
 
 @dataclass(frozen=True)
@@ -122,14 +115,12 @@ def is_directive(comment: Comment) -> bool:
     return _BIOME.match(comment.body) is not None
 
 
-def _jsdoc_tags(text: str) -> list[str]:
-    if not text.startswith("/**"):
-        return []
-    return _JSDOC_TAG.findall(text[3:-2])
+def _protected_jsdoc(text: str) -> bool:
+    return text.startswith("/**") and ("@" in text or "\\" in text)
 
 
 def is_javascript_compiler_directive(comment: Comment) -> bool:
-    if _jsdoc_tags(comment.text):
+    if _protected_jsdoc(comment.text):
         return True
     if not comment.file_header:
         return False
@@ -503,22 +494,19 @@ def _jsdoc_directives(data: bytes, root: Node, comments: list[Node]) -> list[Com
     typed = []
     for node in comments:
         raw = data[node.start_byte : node.end_byte].decode()
-        if tags := _jsdoc_tags(raw):
-            typed.append((node, raw, tags))
+        if _protected_jsdoc(raw):
+            typed.append((node, raw))
     if not typed:
         return []
     tokens = list(_tokens(root, enter_templates=True))
     offsets = [token.start_byte for token in tokens]
     directives = []
-    for node, raw, tags in typed:
+    for node, raw in typed:
         index = bisect_left(offsets, node.end_byte)
         previous_end = tokens[index - 1].end_byte if index else 0
         next_start = offsets[index] if index < len(offsets) else len(data)
         target = JSDocTarget(index, data[previous_end:next_start])
-        directives.extend(
-            CompilerDirective(f"JSDoc @{tag}", node.start_byte, node.end_byte, raw, target)
-            for tag in dict.fromkeys(tags)
-        )
+        directives.append(CompilerDirective("JSDoc", node.start_byte, node.end_byte, raw, target))
     return directives
 
 
