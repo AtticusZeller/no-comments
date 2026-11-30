@@ -10,11 +10,19 @@ from no_comments.langs import Comment, CommentSpan, SyntaxParseError, block_comm
 
 _TS = Language(tree_sitter_typescript.language_typescript())
 _TSX = Language(tree_sitter_typescript.language_tsx())
-LANGUAGES = {"typescript": _TS, "tsx": _TSX, "javascript": _TSX}
+JAVASCRIPT_LANGUAGES = {"javascript", "javascript-module", "javascript-script"}
+LANGUAGES = {"typescript": _TS, "tsx": _TSX, **dict.fromkeys(JAVASCRIPT_LANGUAGES, _TSX)}
 _PARSERS = {language: Parser(language) for language in set(LANGUAGES.values())}
 _COMMENT_NODES = ("comment", "html_comment")
 _COMMENT_QUERY = "[" + " ".join(f"({name})" for name in _COMMENT_NODES) + "] @comment"
 _QUERIES = {language: Query(language, _COMMENT_QUERY) for language in _PARSERS}
+_MODULE_SYNTAX = Query(
+    _TSX, '[(meta_property "import" "meta") (await_expression) (for_in_statement "await")] @module'
+)
+_FUNCTION_NODES = {
+    "arrow_function", "function_expression", "function_declaration",
+    "generator_function", "generator_function_declaration", "method_definition",
+}
 ANNEX_B_MARKERS = (b"<!--", b"-->")
 _BARE_CR = re.compile(rb"\r(?!\n)")
 _SEGMENT = re.compile(r"[ \t]+(?=//)(?!//(?:[a-zA-Z0-9-]+\.)+[a-zA-Z0-9-]+(?=[/:?#\s]|$))")
@@ -61,7 +69,7 @@ _JSDOC_TAGS = {
     "param", "private", "prop", "property", "protected", "public", "readonly", "return",
     "returns", "satisfies", "template", "this", "type", "typedef",
 }
-_JSDOC_TAG = re.compile(r"\{@(?:link|linkcode|linkplain)\b[^}]*\}|(?<![\w@])@([A-Za-z][\w-]*)")
+_JSDOC_TAG = re.compile(r"[^\S\r\n]*\**[^\S\r\n]*@([A-Za-z][\w-]*)")
 
 
 @dataclass(frozen=True)
@@ -118,7 +126,11 @@ def is_directive(comment: Comment) -> bool:
 def _jsdoc_tags(text: str) -> list[str]:
     if not text.startswith("/**"):
         return []
-    return [tag for tag in _JSDOC_TAG.findall(text[3:-2]) if tag in _JSDOC_TAGS]
+    return [
+        match[1]
+        for line in re.split(r"\r\n|[\r\n\u2028\u2029]", text[3:-2])
+        if (match := _JSDOC_TAG.match(line)) and match[1] in _JSDOC_TAGS
+    ]
 
 
 def is_javascript_compiler_directive(comment: Comment) -> bool:
@@ -298,7 +310,7 @@ def _normalize_annex_b_breaks(data: bytes, language: Language, root: Node) -> by
     return data if adjusted is None else bytes(adjusted)
 
 
-def _parse(data: bytes, language: Language, extras: dict[int, Syntax]) -> Node:
+def _parse_tree(data: bytes, language: Language, extras: dict[int, Syntax]) -> Node:
     parser = _PARSERS[language]
     root = parser.parse(data).root_node
     normalized = _normalize_annex_b_breaks(data, language, root)
@@ -330,6 +342,37 @@ def _parse(data: bytes, language: Language, extras: dict[int, Syntax]) -> Node:
     return root
 
 
+def _at_top_level(node: Node) -> bool:
+    parent = node.parent
+    while parent is not None:
+        if parent.type in _FUNCTION_NODES:
+            return False
+        parent = parent.parent
+    return True
+
+
+def _has_module_syntax(root: Node) -> bool:
+    if any(node.type in {"import_statement", "export_statement"} for node in root.named_children):
+        return True
+    return any(
+        node.type == "meta_property" or _at_top_level(node)
+        for node in QueryCursor(_MODULE_SYNTAX).captures(root).get("module", [])
+    )
+
+
+def _parse(data: bytes, lang: str, extras: dict[int, Syntax]) -> Node:
+    language = LANGUAGES[lang]
+    root = _parse_tree(data, language, extras)
+    if (
+        lang in {"javascript", "javascript-module"}
+        and any(marker in data for marker in ANNEX_B_MARKERS)
+        and any(node.type == "html_comment" for node in _comment_nodes(root, language))
+        and (lang == "javascript-module" or _has_module_syntax(root))
+    ):
+        raise TypeScriptParseError("HTML comments are not allowed in JavaScript modules")
+    return root
+
+
 def _empty_jsx(node: Node) -> bool:
     return (
         node.type == "jsx_expression"
@@ -357,7 +400,7 @@ def _comment_nodes(root: Node, language: Language) -> list[Node]:
 
 def comment_spans(data: bytes, lang: str) -> list[CommentSpan]:
     language = LANGUAGES[lang]
-    root = _parse(data, language, {})
+    root = _parse(data, lang, {})
     starts = [0, *(match.end() for match in re.finditer(rb"\n", data))]
     header_end = _header_end(root)
     comments = []
@@ -461,6 +504,19 @@ def _suppression_target(data: bytes, end: int, token_offsets: list[int]) -> int:
     return target if target < len(token_offsets) else -1
 
 
+def _leading_jsdoc(
+    data: bytes, start: int, previous_end: int, comments: list[Node], comment_ends: list[int]
+) -> bool:
+    for i in range(bisect_right(comment_ends, previous_end), len(comments)):
+        node = comments[i]
+        if node.start_byte >= start:
+            break
+        if _LINE_BREAK.search(data, previous_end, node.start_byte):
+            return True
+        previous_end = node.end_byte
+    return _LINE_BREAK.search(data, previous_end, start) is not None
+
+
 def _jsdoc_directives(data: bytes, root: Node, comments: list[Node]) -> list[CompilerDirective]:
     typed = []
     for node in comments:
@@ -473,14 +529,14 @@ def _jsdoc_directives(data: bytes, root: Node, comments: list[Node]) -> list[Com
         token for token in _tokens(root, enter_templates=True) if not _optional_trailing_comma(token)
     ]
     offsets = [token.start_byte for token in tokens]
+    comment_ends = [node.end_byte for node in comments]
     directives = []
     last_index = -1
     order = 0
     for node, raw, tags in typed:
         index = bisect_left(offsets, node.end_byte)
-        leading = (
-            index == 0
-            or _LINE_BREAK.search(data, tokens[index - 1].end_byte, node.start_byte) is not None
+        leading = index == 0 or _leading_jsdoc(
+            data, node.start_byte, tokens[index - 1].end_byte, comments, comment_ends
         )
         order = order + 1 if index == last_index else 0
         last_index = index
@@ -495,7 +551,7 @@ def _jsdoc_directives(data: bytes, root: Node, comments: list[Node]) -> list[Com
 def compiler_directives(source: str, lang: str) -> list[CompilerDirective]:
     data = source.encode()
     language = LANGUAGES[lang]
-    root = _parse(data, language, {})
+    root = _parse(data, lang, {})
     header_end = _header_end(root)
     directives = []
     token_offsets: list[int] | None = None
@@ -518,7 +574,7 @@ def compiler_directives(source: str, lang: str) -> list[CompilerDirective]:
             )
             for name in names
         )
-    if lang == "javascript":
+    if lang in JAVASCRIPT_LANGUAGES:
         directives.extend(_jsdoc_directives(data, root, comments))
     return directives
 
@@ -557,12 +613,12 @@ def code_signature(source: str, lang: str) -> Syntax:
     data = source.encode()
     extras: dict[int, Syntax] = {}
     language = LANGUAGES[lang]
-    root = _parse(data, language, extras)
+    root = _parse(data, lang, extras)
     normalized = _normalize_comment_breaks(data, language, root)
     if normalized is not data:
         data = normalized
         extras.clear()
-        root = _parse(data, language, extras)
+        root = _parse(data, lang, extras)
     result: list[tuple[str, bytes]] = []
     previous: Node | None = None
     stack: list[tuple[Node, bool]] = [(root, False)]

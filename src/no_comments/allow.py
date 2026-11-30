@@ -49,7 +49,7 @@ def is_allowed(lang: str, comment: Comment, extra: Sequence[re.Pattern[str]] = (
         return True
     if lang in typescript.LANGUAGES and typescript.is_directive(comment):
         return True
-    if lang == "javascript" and _javascript_directive(comment):
+    if lang in typescript.JAVASCRIPT_LANGUAGES and _javascript_directive(comment):
         return True
     tool_prefixes = {"python": PYTHON_PREFIXES, "shell": SHELL_PREFIXES}.get(lang, ())
     if text.startswith(tool_prefixes) and not _TRAILING_HASH.search(text):

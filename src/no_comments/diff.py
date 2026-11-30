@@ -3,6 +3,9 @@ import re
 import subprocess
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
+
+from no_comments.detect import package_files
 
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 _ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
@@ -209,6 +212,11 @@ def base_revisions(refs: Refs | None) -> list[str]:
     if not _is_commit("HEAD"):
         return []
     return ["HEAD", "MERGE_HEAD"] if _is_commit("MERGE_HEAD") else ["HEAD"]
+
+
+def snapshot_packages(rev: str, paths: Sequence[str]) -> dict[Path, bytes]:
+    candidates = {str(package) for path in paths for package in package_files(Path(path))}
+    return {Path(path): data for path, data in read_blobs(rev, sorted(candidates)).items()}
 
 
 def read_blobs(rev: str, paths: list[str]) -> dict[str, bytes]:

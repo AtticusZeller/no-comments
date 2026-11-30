@@ -22,6 +22,7 @@ from no_comments.diff import (
     diff_range,
     git,
     read_blobs,
+    snapshot_packages,
 )
 from no_comments.langs import (
     Comment,
@@ -63,8 +64,9 @@ def load_comments(name: str, data: bytes, lang: str, *, warn: bool = True) -> li
 
 def previous_comments(rev: str, paths: list[str]) -> dict[str, list[Comment]]:
     versions = {}
+    packages = snapshot_packages(rev, paths)
     for path, data in read_blobs(rev, paths).items():
-        if (lang := source_language(Path(path), data)) is not None:
+        if (lang := source_language(Path(path), data, packages.get)) is not None:
             versions[path] = load_comments(path, data, lang, warn=False)
     return versions
 
@@ -79,7 +81,9 @@ def run_check(files: Sequence[str], extra: Sequence[re.Pattern[str]]) -> int:
     )
     if not any(c.new_path in targets and c.added for c in changes):
         return 0
-    blobs = read_blobs(snapshot, [c.new_path for c in changes if c.new_path is not None])
+    new_paths = [c.new_path for c in changes if c.new_path is not None]
+    blobs = read_blobs(snapshot, new_paths)
+    packages = snapshot_packages(snapshot, new_paths)
     old_paths = [c.old_path for c in changes if c.old_path is not None]
     previous = [previous_comments(rev, old_paths) for rev in bases]
     baseline = previous[0] if previous else {}
@@ -91,7 +95,7 @@ def run_check(files: Sequence[str], extra: Sequence[re.Pattern[str]]) -> int:
         if path is None or path not in blobs:
             continue
         data = blobs[path]
-        if (lang := source_language(Path(path), data)) is None:
+        if (lang := source_language(Path(path), data, packages.get)) is None:
             continue
         languages[path] = lang
         comments = load_comments(path, data, lang, warn=path in targets and bool(change.added))

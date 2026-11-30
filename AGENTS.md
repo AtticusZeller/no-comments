@@ -56,7 +56,7 @@
 - Python：`ast.parse` 后去掉所有单独成句的字符串，以及 `pass` 和单独的 `...`，再比较 `ast.dump`。`ast` 本身不含注释；去掉 `pass` 和 `...` 是因为删掉唯一的 docstring 后要补一个占位语句。删掉的 docstring 按「所属的类或函数名」比对两边，列成提示。
 - Shell：用 `langs/shell.py` 定位注释，去掉注释和不影响语法的行尾空白及空行，保留被转义的空白和终止续行的空行，再逐行比较。
 - `strip` 和 `verify-strip` 在原始字节上比较生效的 shebang；Python 文件还用 `tokenize.detect_encoding` 检查生效的编码声明。
-- TypeScript、TSX 和 JavaScript：复用注释范围与兼容语法树，比较去掉注释后的节点结构和 token，保留模块修饰符、属性、字面量和 JSX 文本子节点。比较时把跨行块注释中的换行按真实换行解析，并规范化尾逗号。编译指令单独比较；`strip` 改写后用同一比较验证。JavaScript 的类型及声明 JSDoc 共用编译指令保护；Tree-sitter 的 `comment` 和 `html_comment` 节点共用注释提取和排除规则。
+- TypeScript、TSX 和 JavaScript：复用注释范围与兼容语法树，比较去掉注释后的节点结构和 token，保留模块修饰符、属性、字面量和 JSX 文本子节点。比较时把跨行块注释中的换行按真实换行解析，并规范化尾逗号。编译指令单独比较；`strip` 改写后用同一比较验证。JavaScript 的类型及声明 JSDoc 共用编译指令保护，附着位置只把注释节点之外的换行算作分隔。脚本的 `html_comment` 节点与 `comment` 共用提取和排除规则；模块在解析入口拒绝 `html_comment`。`.js` 先按最近的 `package.json` 判断模块类型；Git 检查和回放从被检查的版本读取包配置。
 - JSONC：`strip` 和 `verify-strip` 比较同一解析器返回的值。数字保留精确的十进制值，并与布尔值区分；空白或只含注释的 `tsconfig*.json` 和 `jsconfig*.json` 按空对象处理。新增或删除 JSONC 文件仍算值改动。
 - 其他语言的文件一侧不存在时按空文件处理，所以新增或删除含代码的文件算代码改动。改名用 `--no-renames` 拆成删除和新增。
 

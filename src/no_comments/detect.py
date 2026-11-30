@@ -1,6 +1,8 @@
 import codecs
+import json
 import os
 import re
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 EXTENSIONS = {
@@ -12,8 +14,8 @@ EXTENSIONS = {
     ".tsx": "tsx",
     ".js": "javascript",
     ".jsx": "javascript",
-    ".mjs": "javascript",
-    ".cjs": "javascript",
+    ".mjs": "javascript-module",
+    ".cjs": "javascript-script",
     ".jsonc": "jsonc",
 }
 SHELL_INTERPRETERS = {"sh", "bash", "dash", "ksh", "ash"}
@@ -54,7 +56,42 @@ def path_language(path: Path) -> str | None:
     return EXTENSIONS.get(path.suffix)
 
 
-def source_language(path: Path, data: bytes) -> str | None:
+def package_files(path: Path) -> Iterator[Path]:
+    if path.suffix == ".js":
+        for parent in path.parents:
+            if parent.name == "node_modules":
+                break
+            yield parent / "package.json"
+
+
+def _disk_package(path: Path) -> bytes | None:
+    return path.read_bytes() if path.is_file() else None
+
+
+def _javascript_language(path: Path, read_package: Callable[[Path], bytes | None]) -> str:
+    for candidate in package_files(path):
+        data = read_package(candidate)
+        if data is None:
+            continue
+        try:
+            package = json.loads(data.decode("utf-8-sig"))
+        except (ValueError, RecursionError):
+            break
+        if isinstance(package, dict):
+            kind = package.get("type")
+            if kind == "module":
+                return "javascript-module"
+            if kind == "commonjs":
+                return "javascript-script"
+        break
+    return "javascript"
+
+
+def source_language(
+    path: Path, data: bytes, read_package: Callable[[Path], bytes | None] = _disk_package
+) -> str | None:
+    if path.suffix == ".js":
+        return _javascript_language(path, read_package)
     if (lang := path_language(path)) is not None or path.suffix == ".json":
         return lang
     return shebang_language(data.removeprefix(codecs.BOM_UTF8).split(b"\n", 1)[0])
@@ -64,7 +101,7 @@ def detect_language(path: Path) -> str | None:
     path = path.absolute()
     if not path.is_file():
         return None
-    if (lang := path_language(path)) is not None or path.suffix == ".json":
-        return lang
+    if path_language(path) is not None or path.suffix == ".json":
+        return source_language(path, b"")
     with path.open("rb") as handle:
         return source_language(path, handle.readline(512))

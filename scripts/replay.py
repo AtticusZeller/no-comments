@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from functools import cache
 from pathlib import Path
 
 from no_comments.allow import is_allowed
@@ -26,13 +27,20 @@ def git(cwd, *args, check=True):
 
 
 def comments_at(cwd, rev, paths):
+    @cache
+    def read_package(path):
+        try:
+            return git(cwd, "show", f"{rev}:{path}")
+        except RuntimeError:
+            return None
+
     found = {}
     for path in paths:
         try:
             data = git(cwd, "show", f"{rev}:{path}")
         except RuntimeError:
             continue
-        lang = source_language(Path(path), data)
+        lang = source_language(Path(path), data, read_package)
         if lang is None:
             continue
         try:

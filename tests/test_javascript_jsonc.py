@@ -158,9 +158,122 @@ def test_javascript_jsdoc_tags_and_ordinary_documentation_are_distinct(repo, cap
     assert sample.read_text() == source.replace("/** Documents the entry with {@link get}. */\n", "")
 
 
+def test_jsdoc_attachment_ignores_newlines_inside_another_block_comment(repo, capsys):
+    name = "echo.mjs"
+    prefix = "const other = 1; /* ordinary\n */"
+    jsdoc = "/** @param {string} s */"
+    code = "export function echo(s) { return s; }\n"
+    sample = repo.write(name, f"{prefix}\n{jsdoc}\n{code}")
+    repo.commit()
+    detached = f"{prefix} {jsdoc}\n{code}"
+    sample.write_text(detached)
+    assert main(["verify-strip", name]) == 1
+    assert "compiler directive changed: JSDoc @param" in capsys.readouterr().out
+    assert main(["audit", name]) == 0
+    entries = findings(capsys)
+    assert len(entries) == 1
+    repo.write("audit.txt", entries[0] + "\n")
+    location = entries[0].partition(": NC001")[0]
+    repo.write("review.txt", f"{location} | DELETE | obsolete | - | -\n")
+    assert main(["strip", "review.txt", "--audit", "audit.txt"]) == 2
+    assert "rewriting would change compiler directive JSDoc @param" in capsys.readouterr().err
+    assert sample.read_text() == detached
+
+
+@pytest.mark.parametrize(
+    "prose",
+    [
+        "/** `@param {string} s` is an example. */",
+        "/**\n * Example:\n * `@param {string} s`\n */",
+        "/** See the @param documentation. */",
+    ],
+)
+def test_jsdoc_prose_mentions_are_reported_but_line_start_tags_are_allowed(repo, capsys, prose):
+    name = "echo.mjs"
+    typed = "/**\n * @param {string} t\n */\nexport function typed(t) { return t; }\n"
+    code = "export function echo(s) { return s; }\n"
+    sample = repo.stage(name, f"{prose}\n{code}{typed}")
+    assert main(["check", name]) == 1
+    entries = findings(capsys)
+    assert [entry.partition(": NC001")[0] for entry in entries] == [f"{name}:1:1"]
+    repo.commit()
+    assert main(["audit", name]) == 0
+    assert findings(capsys) == entries
+    repo.write("audit.txt", entries[0] + "\n")
+    repo.write("review.txt", f"{name}:1:1 | DELETE | obsolete | - | -\n")
+    assert main(["strip", "review.txt", "--audit", "audit.txt"]) == 0
+    assert sample.read_text() == code + typed
+    assert main(["verify-strip", name]) == 0
+
+
+@pytest.mark.parametrize(
+    "name, package, code",
+    [
+        ("src/explicit.mjs", '{"type":"commonjs"}\n', "export const value = 1;\n"),
+        ("src/scoped.js", '{"type":"module"}\n', "const value = 1;\n"),
+        ("src/inferred.js", None, "export const value = 1;\n"),
+        ("src/inferred.js", None, "function here() { return import.meta.url; }\n"),
+        ("src/inferred.js", None, "await Promise.resolve();\n"),
+    ],
+)
+def test_annex_b_is_rejected_in_javascript_modules(repo, capsys, name, package, code):
+    config = repo.write("package.json", package) if package else None
+    repo.write(name, code)
+    repo.commit()
+    sample = repo.stage(name, "<!-- header\n" + code)
+    if config is not None and name.endswith(".js"):
+        config.write_text('{"type":"commonjs"}\n')
+    assert main(["check", name]) == 2
+    assert "HTML comments are not allowed in JavaScript modules" in capsys.readouterr().err
+    if config is not None:
+        config.write_text(package)
+    for command in ("audit", "verify-strip"):
+        assert main([command, name]) == 2
+        assert "HTML comments are not allowed in JavaScript modules" in capsys.readouterr().err
+    repo.write("audit.txt", f"{name}:1:1: NC001 comment not allowed: <!-- header\n")
+    repo.write("review.txt", f"{name}:1:1 | DELETE | obsolete | - | -\n")
+    assert main(["strip", "review.txt", "--audit", "audit.txt"]) == 2
+    assert "HTML comments are not allowed in JavaScript modules" in capsys.readouterr().err
+    assert sample.read_text() == "<!-- header\n" + code
+
+
+def test_annex_b_uses_nearest_package_scope_and_not_nested_await(repo, capsys):
+    source = "<!-- note\nasync function load() { return await import('./dep.mjs'); }\n"
+    repo.write("package.json", '{"type":"module"}\n')
+    repo.write("nested/package.json", '{"type":"commonjs"}\n')
+    repo.write("auto/package.json", "{}\n")
+    for name in ("nested/legacy.js", "auto/legacy.js"):
+        repo.stage(name, source)
+        assert main(["check", name]) == 1
+        assert findings(capsys) == [f"{name}:1:1: NC001 comment not allowed: <!-- note"]
+        assert main(["audit", name]) == 0
+        assert findings(capsys) == [f"{name}:1:1: NC001 comment not allowed: <!-- note"]
+
+
+def test_annex_b_check_and_verify_read_the_package_for_each_snapshot(repo, capsys, monkeypatch):
+    name = "legacy.js"
+    source = "<!-- note\nconst value = 1;\n"
+    package = repo.write("package.json", '{"type":"commonjs"}\n')
+    repo.write(name, source)
+    base = repo.commit()
+    repo.stage("package.json", '{"type":"module"}\n')
+    repo.stage(name, source.replace("1;", "2;"))
+    target = repo.commit()
+    package.write_text('{"type":"commonjs"}\n')
+    monkeypatch.setenv("PRE_COMMIT_FROM_REF", base)
+    monkeypatch.setenv("PRE_COMMIT_TO_REF", target)
+    assert main(["check", name]) == 2
+    assert "HTML comments are not allowed in JavaScript modules" in capsys.readouterr().err
+    repo.write(name, source.removeprefix("<!-- note\n"))
+    assert main(["verify-strip", "--base", target, name]) == 2
+    assert "HTML comments are not allowed in JavaScript modules" in capsys.readouterr().err
+    assert main(["verify-strip", "--base", base, name]) == 0
+
+
 @pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"], ids=["lf", "crlf", "cr"])
 def test_commonjs_annex_b_line_comments_are_checked_and_stripped(repo, capsys, newline):
     name = "legacy.cjs"
+    repo.write("package.json", '{"type":"module"}\n')
     code = newline.join(['let i = 1;', 'module.exports = { result: i-->0, literal: "<!-- text -->" };', ''])
     repo.write(name, code)
     repo.commit()

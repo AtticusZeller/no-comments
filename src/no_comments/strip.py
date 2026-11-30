@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from no_comments.detect import effective_shebang, source_language
-from no_comments.diff import _git_bytes, git
+from no_comments.diff import _git_bytes, git, snapshot_packages
 from no_comments.langs import ParseError, jsonc, python, shell, typescript
 
 DOCSTRING_HINT = (
@@ -109,13 +109,14 @@ def verify(base: str, files: Sequence[str]) -> StripReport:
         )
         paths = [p for p in listed.decode("utf-8", "replace").split("\0") if p]
     report = StripReport()
+    packages = snapshot_packages(base, paths)
     for path in paths:
         disk = root / path
         work_bytes = disk.read_bytes() if disk.is_file() else None
         base_bytes = _base_blob(base, path)
-        lang = source_language(Path(path), work_bytes or b"") or source_language(
-            Path(path), base_bytes or b""
-        )
+        work_lang = source_language(disk, work_bytes or b"")
+        base_lang = source_language(Path(path), base_bytes or b"", packages.get)
+        lang = work_lang or base_lang
         if lang is None:
             continue
         try:
@@ -124,7 +125,7 @@ def verify(base: str, files: Sequence[str]) -> StripReport:
                 python.require_utf8(work_bytes or b"")
             base_source = _decode(base_bytes, f"{path} ({base})")
             work_source = _decode(work_bytes, path)
-            if base_bytes == work_bytes:
+            if base_bytes == work_bytes and base_lang == work_lang:
                 continue
             if changed_header(base_bytes or b"", work_bytes or b"", lang):
                 report.changed.append(path)
@@ -149,16 +150,18 @@ def verify(base: str, files: Sequence[str]) -> StripReport:
                 )
                 same = before == after
             else:
+                before_lang = base_lang or lang
+                after_lang = work_lang or lang
                 changed = typescript.changed_directives(
-                    typescript.compiler_directives(base_source, lang),
-                    typescript.compiler_directives(work_source, lang),
+                    typescript.compiler_directives(base_source, before_lang),
+                    typescript.compiler_directives(work_source, after_lang),
                 )
                 if changed:
                     report.directives[path] = changed
                     report.changed.append(path)
                     continue
-                same = typescript.code_signature(base_source, lang) == typescript.code_signature(
-                    work_source, lang
+                same = typescript.code_signature(base_source, before_lang) == typescript.code_signature(
+                    work_source, after_lang
                 )
         except ParseError as exc:
             raise ParseError(f"{path}: {exc}") from exc
