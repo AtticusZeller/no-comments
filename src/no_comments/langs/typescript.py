@@ -28,6 +28,10 @@ _BLOCK_MARGIN = re.compile(r"^[ \t]*\* ?", re.MULTILINE)
 
 LINE_BREAK = re.compile(rb"\r\n|[\r\n]|\xe2\x80[\xa8\xa9]")
 _TS_WHITESPACE = "\t\n\v\f\r \xa0\u1680" + "".join(map(chr, range(0x2000, 0x200B))) + "\u2028\u2029\u202f\u205f\u3000\ufeff"
+_SPACE_CHARS = re.escape(_TS_WHITESPACE)
+_SPACE = rf"[{_SPACE_CHARS}]"
+_NONSPACE = rf"[^{_SPACE_CHARS}]"
+_TEXT_LINE_END = r"\r\n\u2028\u2029"
 _NO_LINE_BREAK_AFTER = {"return", "throw", "break", "continue", "yield", "async"}
 _NO_LINE_BREAK_BEFORE = {"++", "--", "=>"}
 TS_LANGUAGES = {"typescript", "tsx"}
@@ -47,12 +51,18 @@ _OPTIONAL_COMMA_LISTS = {
     "tuple_type",
     "type_parameters",
 }
-_LINE_DIRECTIVE = re.compile(r"^///?\s*@(ts-check|ts-nocheck)(?=$|[\s:])", re.I)
-_LINE_SUPPRESSION = re.compile(r"^///?\s*@(ts-expect-error|ts-ignore)")
-_BLOCK_SUPPRESSION = re.compile(r"^[/*]*\s*@(ts-expect-error|ts-ignore)")
-_JSX_PRAGMA = re.compile(r"@(jsx(?:Frag|ImportSource)?)\s+\S+", re.IGNORECASE)
-_MULTILINE_PRAGMA = re.compile(r"@(\S+)(\s+(?:\S[^\r\n\u2028\u2029]*)?)?(?=[\r\n\u2028\u2029]|$)")
-_TRIPLE_SLASH = re.compile(r"^///\s*<(reference|amd-dependency|amd-module)\s+[^\r\n]*?/>", re.I)
+_LINE_DIRECTIVE = re.compile(rf"^///?{_SPACE}*@(ts-check|ts-nocheck)(?=$|{_SPACE}|:)", re.IGNORECASE)
+_LINE_SUPPRESSION = re.compile(rf"^///?{_SPACE}*@(ts-expect-error|ts-ignore)")
+_BLOCK_SUPPRESSION = re.compile(rf"^(?:/|\*)*{_SPACE}*@(ts-expect-error|ts-ignore)")
+_JSX_PRAGMA = re.compile(rf"@(jsx(?:Frag|ImportSource)?){_SPACE}+{_NONSPACE}+", re.IGNORECASE)
+_MULTILINE_PRAGMA = re.compile(
+    rf"@({_NONSPACE}+)({_SPACE}+(?:{_NONSPACE}[^{_TEXT_LINE_END}]*)?)?(?=[{_TEXT_LINE_END}]|$)"
+)
+_PRAGMA_ARGUMENT = re.compile(rf"{_NONSPACE}+")
+_TRIPLE_SLASH = re.compile(
+    rf"^///{_SPACE}*<(reference|amd-dependency|amd-module){_SPACE}+[^{_TEXT_LINE_END}]*?/>",
+    re.IGNORECASE,
+)
 _PRAGMA_LABELS = {
     "jsxfrag": "jsxFrag",
     "jsximportsource": "jsxImportSource",
@@ -108,6 +118,14 @@ class _Parsed:
     def comments(self, language: Language) -> list[Node]:
         found = QueryCursor(_QUERIES[language]).captures(self.root).get("comment", [])
         return sorted([*found, *self.hidden_comments], key=lambda node: node.start_byte)
+
+    def tokens(self) -> Iterator[Node | _RecoveredToken]:
+        tokens = _tokens(self.root, opaque_templates=False)
+        if not self.extras:
+            yield from tokens
+        else:
+            recovered = [token for group in self.extras.values() for token in group]
+            yield from sorted([*tokens, *recovered], key=lambda token: token.start_byte)
 
 
 class TypeScriptParseError(ParseError):
@@ -409,6 +427,24 @@ def _line_starts(data: bytes) -> list[int]:
     return [0, *(m.end() for m in LINE_BREAK.finditer(data))]
 
 
+def _comment_contexts(
+    parsed: _Parsed, language: Language, data: bytes, line_starts: list[int]
+) -> Iterator[tuple[Node, int, tuple[bytes, ...]]]:
+    tokens = parsed.tokens()
+    token = next(tokens, None)
+    line, prefix = 0, []
+    for node in parsed.comments(language):
+        row = bisect_right(line_starts, node.start_byte)
+        if row != line:
+            prefix.clear()
+            line = row
+        while token is not None and token.end_byte <= node.start_byte:
+            if token.start_byte >= line_starts[line - 1]:
+                prefix.append(data[token.start_byte : token.end_byte])
+            token = next(tokens, None)
+        yield node, line, tuple(prefix)
+
+
 def comment_spans(data: bytes, lang: str) -> list[CommentSpan]:
     language = _TSX if lang == "tsx" else _TS
     parsed = _parse(data, language)
@@ -416,12 +452,10 @@ def comment_spans(data: bytes, lang: str) -> list[CommentSpan]:
     git_starts = [0, *(m.end() for m in re.finditer(rb"\n", data))]
     header_end = _header_end(parsed.root)
     comments = []
-    for node in parsed.comments(language):
+    for node, line, prefix in _comment_contexts(parsed, language, data, line_starts):
         start, end = node.start_byte, node.end_byte
-        line = bisect_right(line_starts, start)
         line_end = bisect_right(line_starts, end - 1)
-        prefix = data[line_starts[line - 1] : start].decode()
-        col = len(prefix) + 1
+        col = len(data[line_starts[line - 1] : start].decode()) + 1
         git_lines = range(bisect_right(git_starts, start), bisect_right(git_starts, end - 1) + 1)
         text = data[start:end].decode()
         parent = node.parent
@@ -433,7 +467,7 @@ def comment_spans(data: bytes, lang: str) -> list[CommentSpan]:
         if text.startswith("//"):
             for item in _line_comments(line, col, text, start < header_end):
                 offset = start + len(text[: item.col - col].encode())
-                item = replace(item, git_lines=git_lines, code_prefix=prefix.strip())
+                item = replace(item, git_lines=git_lines, code_prefix=prefix)
                 comments.append(CommentSpan(item, offset, offset + len(item.text.encode()), wrapper))
         else:
             body = _BLOCK_MARGIN.sub("", text[2:-2])
@@ -445,7 +479,7 @@ def comment_spans(data: bytes, lang: str) -> list[CommentSpan]:
                 content=content,
                 end_line=line_end,
                 git_lines=git_lines,
-                code_prefix=prefix.strip(),
+                code_prefix=prefix,
             )
             comments.append(CommentSpan(item, start, end, wrapper))
     return comments
@@ -472,8 +506,13 @@ def _jsx_text(text: bytes) -> bytes:
 
 
 def _optional_trailing_comma(node: Node) -> bool:
-    if node.type != "," or node.parent is None or node.parent.type not in _OPTIONAL_COMMA_LISTS:
+    parent = node.parent
+    if node.type != "," or parent is None or parent.type not in _OPTIONAL_COMMA_LISTS:
         return False
+    if parent.type == "arguments" and parent.parent is not None:
+        callee = parent.parent.child_by_field_name("function")
+        if callee is not None and callee.type == "import":
+            return False
     before, after = node.prev_sibling, node.next_sibling
     while before is not None and before.type == "comment":
         before = before.prev_sibling
@@ -481,7 +520,7 @@ def _optional_trailing_comma(node: Node) -> bool:
         after = after.next_sibling
     if before is None or not before.is_named or after is None or after.type not in {"]", "}", ")", ">"}:
         return False
-    if node.parent.type == "formal_parameters":
+    if parent.type == "formal_parameters":
         pattern = before.child_by_field_name("pattern")
         return pattern is None or pattern.type != "rest_pattern"
     return before.type != "rest_pattern"
@@ -497,7 +536,7 @@ def _directive_names(text: str, header: bool) -> tuple[list[str], bool]:
             if match := _TRIPLE_SLASH.match(text):
                 return [f"/// <{match[1].lower()}>"], False
     else:
-        last_line = re.split(r"[\r\n\u2028\u2029]", text)[-1]
+        last_line = re.split(rf"[{_TEXT_LINE_END}]", text)[-1].lstrip(_TS_WHITESPACE)
         if match := _BLOCK_SUPPRESSION.match(last_line):
             return [f"@{match[1]}"], True
         if header:
@@ -511,15 +550,15 @@ def _jsx_runtime(text: str) -> Iterator[str]:
         if match[1].lower() == "jsxruntime":
             if match[2] is None:
                 yield ""
-            elif args := match[2].split():
-                yield args[0]
+            elif argument := _PRAGMA_ARGUMENT.search(match[2]):
+                yield argument[0]
 
 
 def _suppression_target(
     data: bytes,
     row: int,
     line_starts: list[int],
-    directive_rows: set[int],
+    directive_rows: dict[int, CompilerDirective],
     token_starts: list[int],
     token_ends: list[int],
 ) -> TokenCoverage | None:
@@ -550,7 +589,7 @@ def compiler_directives(source: str, lang: str) -> list[CompilerDirective]:
     parsed = _parse(data, language)
     header_end = _header_end(parsed.root)
     directives: list[CompilerDirective] = []
-    suppressions: list[int] = []
+    suppressions: list[CompilerDirective] = []
     runtime = None
     for node in parsed.comments(language):
         start, end = node.start_byte, node.end_byte
@@ -560,9 +599,10 @@ def compiler_directives(source: str, lang: str) -> list[CompilerDirective]:
         if names and (triple := _TRIPLE_SLASH.match(raw)):
             raw = triple[0]
             end = start + len(raw.encode())
-        if suppression:
-            suppressions.append(len(directives))
-        directives.extend(CompilerDirective(name, start, end, raw.rstrip()) for name in names)
+        destination = suppressions if suppression else directives
+        destination.extend(
+            CompilerDirective(name, start, end, raw.rstrip(_TS_WHITESPACE)) for name in names
+        )
         if header and raw.startswith("/*"):
             for value in _jsx_runtime(raw):
                 runtime = (
@@ -574,22 +614,21 @@ def compiler_directives(source: str, lang: str) -> list[CompilerDirective]:
         directives.append(runtime)
     if suppressions:
         line_starts = _line_starts(data)
-        rows = [bisect_right(line_starts, directives[i].end) - 1 for i in suppressions]
-        directive_rows = set(rows)
-        tokens: list[Node | _RecoveredToken] = [
+        directive_rows = {
+            bisect_right(line_starts, directive.end) - 1: directive
+            for directive in suppressions
+        }
+        tokens = [
             token
-            for token in _tokens(parsed.root, opaque_templates=False)
-            if not _optional_trailing_comma(token)
+            for token in parsed.tokens()
+            if not isinstance(token, Node) or not _optional_trailing_comma(token)
         ]
-        if parsed.extras:
-            tokens.extend(token for group in parsed.extras.values() for token in group)
-            tokens.sort(key=lambda token: token.start_byte)
         token_starts = [token.start_byte for token in tokens]
         token_ends = [token.end_byte for token in tokens]
-        for i, row in zip(suppressions, rows, strict=True):
+        for row, directive in directive_rows.items():
             target = _suppression_target(data, row, line_starts, directive_rows, token_starts, token_ends)
-            directives[i] = replace(directives[i], target=target)
-    return directives
+            directives.append(replace(directive, target=target))
+    return sorted(directives, key=lambda directive: directive.start)
 
 
 def changed_directives(

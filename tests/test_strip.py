@@ -207,6 +207,7 @@ def test_verify_strip_detects_typescript_code_changes(repo, capsys, before, afte
         ("type X = [number, string,];", "type X = [number, string];"),
         ("function id<T,>(x: T) { return x; }", "function id<T>(x: T) { return x; }"),
         ("const a = [1]; f(...a,);", "const a = [1]; f(...a);"),
+        ('loader.import("./dep",);', 'loader.import("./dep");'),
         ("const [x,,] = values;", "const [x,,] = values;"),
         ('export * from "x" with { mode: "test", };', 'export * from "x" with { mode: "test" };'),
     ],
@@ -242,6 +243,14 @@ def test_verify_strip_detects_ts_asi_and_meaningful_commas(repo, capsys, before,
     repo.write("a.ts", before + "\n")
     repo.commit()
     repo.write("a.ts", after + "\n")
+    assert run(capsys) == (1, "a.ts: code changed\n")
+
+
+def test_verify_strip_preserves_dynamic_import_trailing_comma(repo, capsys):
+    repo.write("dep.ts", "export const value = 1;\n")
+    repo.write("a.ts", 'export const p = import("./dep");\n')
+    repo.commit()
+    repo.write("a.ts", 'export const p = import("./dep", /* note */);\n')
     assert run(capsys) == (1, "a.ts: code changed\n")
 
 

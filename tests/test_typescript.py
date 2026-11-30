@@ -343,12 +343,27 @@ def test_new_duplicate_is_reported_within_replacement_block(repo, capsys, added)
     assert capsys.readouterr().out.splitlines()[0] == f"a.ts:{added + 1}:21: NC001 comment not allowed: // same"
 
 
+@pytest.mark.parametrize("added", [0, 1, 2])
+def test_duplicate_comment_matches_declaration_tokens_despite_spacing(repo, capsys, added):
+    repo.write("sample.ts", "export const a = 1; // same\nexport const b = 1; // same\n")
+    repo.commit()
+    lines = ["export const a=2; // same\n", "export const b=2; // same\n"]
+    lines.insert(added, "export const aa = 0; // same\n")
+    repo.stage("sample.ts", "".join(lines))
+    assert main(["check", "sample.ts"]) == 1
+    assert capsys.readouterr().out.splitlines()[0] == (
+        f"sample.ts:{added + 1}:22: NC001 comment not allowed: // same"
+    )
+
+
 @pytest.fixture(
     params=[
         ("@jsx", "/** @jsx alternate */", "/** @jsx h */"),
         ("@jsxFrag", "/** @jsxFrag Alternate */", "/** @jsxFrag Fragment */"),
         ("@jsxImportSource", "/** @jsxImportSource preact */", "/** @jsxImportSource react */"),
         ("@jsxRuntime", "/** @jsxRuntime classic */", "/** @jsxRuntime automatic */"),
+        ("@jsxRuntime", "/** @jsxRuntime\ufeffautomatic */", "/** @jsxRuntime\ufeffclassic */"),
+        ("@ts-expect-error", "// \ufeff@ts-expect-error", "// \ufeff@ts-expect-error revised"),
         ("@ts-expect-error", "// @ts-expect-error original", "// @ts-expect-error revised"),
         ("@ts-ignore", "// @ts-ignore original", "// @ts-ignore revised"),
         ("@ts-nocheck", "// @ts-nocheck original", "// @ts-nocheck revised"),
@@ -370,6 +385,8 @@ def test_new_duplicate_is_reported_within_replacement_block(repo, capsys, added)
         "jsxFrag",
         "jsxImportSource",
         "jsxRuntime",
+        "jsxRuntime-bom",
+        "expect-bom",
         "expect",
         "ignore",
         "nocheck",
@@ -434,7 +451,17 @@ def test_verify_strip_detects_suppression_moved_to_another_statement(repo, capsy
     assert "compiler directive changed: @ts-ignore" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("directive", ["// @ts-expect-error", "// @ts-ignore", "/* @ts-ignore */"])
+@pytest.mark.parametrize(
+    "directive",
+    [
+        "// @ts-expect-error",
+        "// @ts-ignore",
+        "/* @ts-ignore */",
+        "// \ufeff@ts-expect-error",
+        "/* note\n * @ts-expect-error */",
+        "/* note\n \ufeff* \ufeff@ts-expect-error */",
+    ],
+)
 @pytest.mark.parametrize("separator", ["\n", "\r\n", "\u2028"])
 def test_verify_strip_compares_all_tokens_covered_by_suppression(repo, capsys, directive, separator):
     before = f'declare function f(x: number): void;{separator}{directive}{separator}'
@@ -454,9 +481,13 @@ def test_verify_strip_allows_suppression_to_skip_blank_and_line_comment_rows(rep
     assert not capsys.readouterr().out
 
 
-def test_strip_removes_inactive_jsx_runtime_lookalike(repo, capsys):
+@pytest.mark.parametrize(
+    "comment",
+    ["/** Prose mentions @jsxRuntime choices. */", "/** @jsxRuntime\x85automatic */"],
+)
+def test_strip_removes_inactive_jsx_runtime_lookalike(repo, capsys, comment):
     code = "const x = <div />;\n"
-    path = repo.write("a.tsx", "/** Prose mentions @jsxRuntime choices. */\n" + code)
+    path = repo.write("a.tsx", comment + "\n" + code)
     repo.commit()
     assert main(["audit", "a.tsx"]) == 0
     repo.write("audit.txt", capsys.readouterr().out)
@@ -466,14 +497,37 @@ def test_strip_removes_inactive_jsx_runtime_lookalike(repo, capsys):
     assert main(["verify-strip"]) == 0
 
 
-def test_verify_strip_detects_jsx_runtime_override_revealed_by_deletion(repo, capsys):
+@pytest.mark.parametrize("space", [" ", "\ufeff"])
+def test_verify_strip_detects_jsx_runtime_override_revealed_by_deletion(repo, capsys, space):
     code = "const x = <div />;\n"
     first = "/** @jsxRuntime automatic */\n"
-    repo.write("a.tsx", first + "/** Prose mentions @jsxRuntime choices. */\n" + code)
+    repo.write("a.tsx", first + f"/** Prose mentions @jsxRuntime{space}choices. */\n" + code)
     repo.commit()
     repo.write("a.tsx", first + code)
     assert main(["verify-strip"]) == 1
     assert "compiler directive changed: @jsxRuntime" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("swapped", [False, True])
+def test_verify_strip_compares_last_suppression_on_physical_line(repo, capsys, swapped):
+    head = "declare function f(x: number): void;\n"
+    tail = "\nf(1);\n"
+    expect, ignore = "/* @ts-expect-error */", "/* @ts-ignore */"
+    repo.write("a.ts", head + f"{expect} {ignore}" + tail)
+    repo.commit()
+    repo.write("a.ts", head + (f"{ignore} {expect}" if swapped else ignore) + tail)
+    assert main(["verify-strip"]) == int(swapped)
+    captured = capsys.readouterr().out
+    assert ("compiler directive changed: @ts-ignore, @ts-expect-error" in captured) == swapped
+
+
+def test_verify_strip_accepts_suppression_lookalike_with_non_typescript_space(repo, capsys):
+    code = "const x = 1;\n"
+    repo.write("a.ts", "// \x85@ts-expect-error\n" + code)
+    repo.commit()
+    repo.write("a.ts", code)
+    assert main(["verify-strip"]) == 0
+    assert not capsys.readouterr().out
 
 
 def test_verify_strip_detects_reordered_file_type_check_switches(repo, capsys):

@@ -21,7 +21,7 @@ class Comment:
     end_line: int = 0
     file_header: bool = False
     git_lines: range | None = field(default=None, compare=False)
-    code_prefix: str = field(default="", compare=False)
+    code_prefix: tuple[bytes, ...] = field(default=(), compare=False)
 
     @property
     def diff_lines(self) -> range:
