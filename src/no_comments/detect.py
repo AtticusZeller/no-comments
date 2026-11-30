@@ -1,5 +1,8 @@
+import codecs
+import json
 import os
 import re
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 EXTENSIONS = {
@@ -9,6 +12,11 @@ EXTENSIONS = {
     ".bash": "shell",
     ".ts": "typescript",
     ".tsx": "tsx",
+    ".js": "javascript",
+    ".jsx": "javascript",
+    ".mjs": "javascript-module",
+    ".cjs": "javascript-script",
+    ".jsonc": "jsonc",
 }
 SHELL_INTERPRETERS = {"sh", "bash", "dash", "ksh", "ash"}
 _PYTHON_INTERPRETER = re.compile(r"python[0-9.]*")
@@ -39,10 +47,64 @@ def effective_shebang(data: bytes) -> bytes | None:
     return data.split(b"\n", 1)[0] if data.startswith(b"#!") else None
 
 
+def path_language(path: Path) -> str | None:
+    if path.suffix == ".json":
+        if path.name.startswith(("tsconfig", "jsconfig")):
+            return "tsconfig"
+        if path.parent.name == ".vscode":
+            return "jsonc"
+    return EXTENSIONS.get(path.suffix)
+
+
+def package_files(path: Path) -> Iterator[Path]:
+    if path.suffix == ".js":
+        for parent in path.parents:
+            if parent.name == "node_modules":
+                break
+            yield parent / "package.json"
+
+
+def _read_package_file(path: Path) -> bytes | None:
+    return path.read_bytes() if path.is_file() else None
+
+
+def _package_type(data: bytes) -> str | None:
+    try:
+        package = json.loads(data.decode("utf-8-sig"))
+    except (ValueError, RecursionError):
+        return None
+    if isinstance(package, dict):
+        kind = package.get("type")
+        if kind in ("module", "commonjs"):
+            return kind
+    return None
+
+
+def _javascript_language(path: Path, read_package: Callable[[Path], bytes | None]) -> str:
+    for candidate in package_files(path):
+        data = read_package(candidate)
+        if data is not None:
+            return {"module": "javascript-module", "commonjs": "javascript-script"}.get(
+                _package_type(data) or "", "javascript"
+            )
+    return "javascript"
+
+
+def source_language(
+    path: Path, data: bytes, read_package: Callable[[Path], bytes | None] = _read_package_file
+) -> str | None:
+    if path.suffix == ".js":
+        return _javascript_language(path, read_package)
+    if (lang := path_language(path)) is not None or path.suffix == ".json":
+        return lang
+    return shebang_language(data.removeprefix(codecs.BOM_UTF8).split(b"\n", 1)[0])
+
+
 def detect_language(path: Path) -> str | None:
+    path = path.absolute()
     if not path.is_file():
         return None
-    if path.suffix in EXTENSIONS:
-        return EXTENSIONS[path.suffix]
+    if path_language(path) is not None or path.suffix == ".json":
+        return source_language(path, b"")
     with path.open("rb") as handle:
-        return shebang_language(handle.readline(512))
+        return source_language(path, handle.readline(512))
