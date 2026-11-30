@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 import tree_sitter_typescript
 from tree_sitter import Language, Node, Parser, Query, QueryCursor
 
-from no_comments.langs import Comment, ParseError
+from no_comments.langs import Comment, DeclarationIdentity, ParseError
 
 _TS = Language(tree_sitter_typescript.language_typescript())
 _TSX = Language(tree_sitter_typescript.language_tsx())
@@ -427,22 +427,93 @@ def _line_starts(data: bytes) -> list[int]:
     return [0, *(m.end() for m in LINE_BREAK.finditer(data))]
 
 
-def _comment_contexts(
-    parsed: _Parsed, language: Language, data: bytes, line_starts: list[int]
-) -> Iterator[tuple[Node, int, tuple[bytes, ...]]]:
-    tokens = parsed.tokens()
-    token = next(tokens, None)
-    line, prefix = 0, []
-    for node in parsed.comments(language):
-        row = bisect_right(line_starts, node.start_byte)
-        if row != line:
-            prefix.clear()
-            line = row
-        while token is not None and token.end_byte <= node.start_byte:
-            if token.start_byte >= line_starts[line - 1]:
-                prefix.append(data[token.start_byte : token.end_byte])
-            token = next(tokens, None)
-        yield node, line, tuple(prefix)
+_VARIABLE_DECLARATIONS = {"lexical_declaration", "variable_declaration", "variable_declarator"}
+_NAMED_DECLARATIONS = {
+    "abstract_class_declaration": "class",
+    "class_declaration": "class",
+    "function_declaration": "function",
+    "function_signature": "function",
+    "generator_function_declaration": "function",
+    "interface_declaration": "interface",
+    "type_alias_declaration": "type",
+    "enum_declaration": "enum",
+}
+
+
+def _named_identity(kind: str, names: list[Node | None], data: bytes) -> DeclarationIdentity | None:
+    identifiers = []
+    for name in names:
+        if name is None or name.type not in {"identifier", "type_identifier", "default"}:
+            return None
+        identifiers.append(data[name.start_byte : name.end_byte])
+    return (kind, tuple(sorted(identifiers))) if identifiers else None
+
+
+def _declaration_identity(node: Node, data: bytes) -> DeclarationIdentity | None:
+    if node.type == "export_statement":
+        if declaration := node.child_by_field_name("declaration"):
+            return _declaration_identity(declaration, data)
+        for child in node.named_children:
+            if child.type == "export_clause":
+                return _named_identity(
+                    "export",
+                    [
+                        specifier.child_by_field_name("alias") or specifier.child_by_field_name("name")
+                        for specifier in child.named_children
+                        if specifier.type == "export_specifier"
+                    ],
+                    data,
+                )
+            if child.type == "namespace_export":
+                return _named_identity(
+                    "export", [n for n in child.named_children if n.type != "comment"], data
+                )
+    if node.type == "ambient_declaration":
+        declaration = next((n for n in node.named_children if n.type != "comment"), None)
+        return _declaration_identity(declaration, data) if declaration is not None else None
+    if node.type in _VARIABLE_DECLARATIONS:
+        declarations = (
+            [node] if node.type == "variable_declarator"
+            else [n for n in node.named_children if n.type == "variable_declarator"]
+        )
+        return _named_identity("variable", [n.child_by_field_name("name") for n in declarations], data)
+    if kind := _NAMED_DECLARATIONS.get(node.type):
+        return _named_identity(kind, [node.child_by_field_name("name")], data)
+    return None
+
+
+def _trailing_declaration(node: Node, line_start: int) -> Node | None:
+    preceding = node.prev_sibling
+    while preceding is not None and preceding.type == "comment":
+        preceding = preceding.prev_sibling
+    parent = node.parent
+    if preceding is None or preceding.end_byte <= line_start or parent is None:
+        return None
+    if parent.type in _NAMED_DECLARATIONS:
+        return parent
+    owner = parent.parent
+    if preceding.type == "}" and owner is not None and owner.child_by_field_name("body") == parent:
+        return owner
+    return None
+
+
+def _comment_declaration(node: Node, line_start: int, data: bytes) -> DeclarationIdentity | None:
+    sibling = node.prev_named_sibling
+    while sibling is not None and sibling.type == "comment":
+        sibling = sibling.prev_named_sibling
+    parent = node.parent
+    if parent is None:
+        return None
+    if parent.type in _VARIABLE_DECLARATIONS:
+        return _declaration_identity(parent, data)
+    if (
+        sibling is not None
+        and sibling.end_byte > line_start
+        and (identity := _declaration_identity(sibling, data)) is not None
+    ):
+        return identity
+    declaration = _trailing_declaration(node, line_start)
+    return _declaration_identity(declaration, data) if declaration is not None else None
 
 
 def comment_spans(data: bytes, lang: str) -> list[CommentSpan]:
@@ -452,10 +523,13 @@ def comment_spans(data: bytes, lang: str) -> list[CommentSpan]:
     git_starts = [0, *(m.end() for m in re.finditer(rb"\n", data))]
     header_end = _header_end(parsed.root)
     comments = []
-    for node, line, prefix in _comment_contexts(parsed, language, data, line_starts):
+    for node in parsed.comments(language):
         start, end = node.start_byte, node.end_byte
+        line = bisect_right(line_starts, start)
         line_end = bisect_right(line_starts, end - 1)
-        col = len(data[line_starts[line - 1] : start].decode()) + 1
+        line_start = line_starts[line - 1]
+        col = len(data[line_start:start].decode()) + 1
+        declaration = _comment_declaration(node, line_start, data)
         git_lines = range(bisect_right(git_starts, start), bisect_right(git_starts, end - 1) + 1)
         text = data[start:end].decode()
         parent = node.parent
@@ -467,7 +541,7 @@ def comment_spans(data: bytes, lang: str) -> list[CommentSpan]:
         if text.startswith("//"):
             for item in _line_comments(line, col, text, start < header_end):
                 offset = start + len(text[: item.col - col].encode())
-                item = replace(item, git_lines=git_lines, code_prefix=prefix)
+                item = replace(item, git_lines=git_lines, declaration=declaration)
                 comments.append(CommentSpan(item, offset, offset + len(item.text.encode()), wrapper))
         else:
             body = _BLOCK_MARGIN.sub("", text[2:-2])
@@ -479,7 +553,7 @@ def comment_spans(data: bytes, lang: str) -> list[CommentSpan]:
                 content=content,
                 end_line=line_end,
                 git_lines=git_lines,
-                code_prefix=prefix,
+                declaration=declaration,
             )
             comments.append(CommentSpan(item, start, end, wrapper))
     return comments
