@@ -69,14 +69,13 @@ _JSDOC_TAGS = {
     "param", "private", "prop", "property", "protected", "public", "readonly", "return",
     "returns", "satisfies", "template", "this", "type", "typedef",
 }
-_JSDOC_TAG = re.compile(r"[^\S\r\n]*\**[^\S\r\n]*@([A-Za-z][\w-]*)")
+_JSDOC_TAG = re.compile(r"@(" + "|".join(sorted(_JSDOC_TAGS)) + r")(?![\w$-])")
 
 
 @dataclass(frozen=True)
 class JSDocTarget:
     token: int
-    leading: bool
-    order: int
+    trivia: bytes
 
 
 @dataclass(frozen=True)
@@ -126,11 +125,7 @@ def is_directive(comment: Comment) -> bool:
 def _jsdoc_tags(text: str) -> list[str]:
     if not text.startswith("/**"):
         return []
-    return [
-        match[1]
-        for line in re.split(r"\r\n|[\r\n\u2028\u2029]", text[3:-2])
-        if (match := _JSDOC_TAG.match(line)) and match[1] in _JSDOC_TAGS
-    ]
+    return _JSDOC_TAG.findall(text[3:-2])
 
 
 def is_javascript_compiler_directive(comment: Comment) -> bool:
@@ -504,19 +499,6 @@ def _suppression_target(data: bytes, end: int, token_offsets: list[int]) -> int:
     return target if target < len(token_offsets) else -1
 
 
-def _leading_jsdoc(
-    data: bytes, start: int, previous_end: int, comments: list[Node], comment_ends: list[int]
-) -> bool:
-    for i in range(bisect_right(comment_ends, previous_end), len(comments)):
-        node = comments[i]
-        if node.start_byte >= start:
-            break
-        if _LINE_BREAK.search(data, previous_end, node.start_byte):
-            return True
-        previous_end = node.end_byte
-    return _LINE_BREAK.search(data, previous_end, start) is not None
-
-
 def _jsdoc_directives(data: bytes, root: Node, comments: list[Node]) -> list[CompilerDirective]:
     typed = []
     for node in comments:
@@ -525,22 +507,14 @@ def _jsdoc_directives(data: bytes, root: Node, comments: list[Node]) -> list[Com
             typed.append((node, raw, tags))
     if not typed:
         return []
-    tokens = [
-        token for token in _tokens(root, enter_templates=True) if not _optional_trailing_comma(token)
-    ]
+    tokens = list(_tokens(root, enter_templates=True))
     offsets = [token.start_byte for token in tokens]
-    comment_ends = [node.end_byte for node in comments]
     directives = []
-    last_index = -1
-    order = 0
     for node, raw, tags in typed:
         index = bisect_left(offsets, node.end_byte)
-        leading = index == 0 or _leading_jsdoc(
-            data, node.start_byte, tokens[index - 1].end_byte, comments, comment_ends
-        )
-        order = order + 1 if index == last_index else 0
-        last_index = index
-        target = JSDocTarget(index, leading, order)
+        previous_end = tokens[index - 1].end_byte if index else 0
+        next_start = offsets[index] if index < len(offsets) else len(data)
+        target = JSDocTarget(index, data[previous_end:next_start])
         directives.extend(
             CompilerDirective(f"JSDoc @{tag}", node.start_byte, node.end_byte, raw, target)
             for tag in dict.fromkeys(tags)

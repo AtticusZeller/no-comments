@@ -75,7 +75,7 @@ JavaScript 还放行 `eslint-disable-line` 和 `eslint-disable-next-line`。`pre
 另有以下几条放行：
 
 - 第 1 行的 shebang（`#!`）。Python 第 1、2 行里含 `coding:` 或 `coding=` 的编码声明。
-- JavaScript 的 JSDoc 在行首（可带 `*`）使用 `@param`、`@type`、`@typedef` 等类型或声明标签时放行；正文中的反引号示例照常检查。`strip` 不会删除或改写这些标签所在的注释，`verify-strip` 会核对内容及其与代码的附着关系。
+- JavaScript 的 `/** ... */` 块内出现 `@param`、`@type`、`@typedef` 等类型或声明标签时，整块默认放行。`strip` 和 `verify-strip` 逐字节保护该块及相邻代码 token 之间的内容，包括空白和换行。
 - docstring 的内容去掉开头空白后以 `KEEP:` 开头，比如 `"""KEEP: <原因>"""`。docstring 不适用表里的其他前缀。
 - 用 `--allow REGEX` 追加的规则，按去掉注释符号后的文本做 `re.search`，对注释和 docstring 都生效，可以写多次，比如在 hook 配置里写 `args: [--allow, '^TODO\(']`。
 
@@ -177,7 +177,7 @@ no-comments strip /tmp/review.txt --audit /tmp/audit.txt
 
 写入前，命令检查所有条目的位置、类型和前 60 个字符是否与原 audit 一致、路径是否经过符号链接，以及改写是否改变生效的 shebang 或 Python 编码声明。核对失败时退出 `2`，不写入任何文件。写入阶段遇到错误也退出 `2`，但不会撤销此前的写入，会报告已经写入的路径。
 
-`verify-strip` 比较 `--base`（默认 `HEAD`）和工作区。不传文件时，检查 Git diff 列出的受支持文件，不含未跟踪文件。它比较去除普通注释后的代码，并列出 JavaScript、TypeScript 和 TSX 中发生变化的编译指令。对 JSONC，它比较解析后的值：键顺序和尾逗号不影响结果，数组顺序、值或文件存在性变化会被拦下。退出码 `0` 表示未检出代码改动，`1` 表示检出代码改动并列出文件，`2` 表示出错。删掉的 docstring 会单独列出，因为 typer、click、FastAPI 这类框架可能读取 `__doc__`。
+`verify-strip` 比较 `--base`（默认 `HEAD`）和工作区。不传文件时，检查 Git diff 列出的受支持文件，不含未跟踪文件。即使显式指定文件，只要 Git diff 中任一 `package.json` 的有效 `type`（`module`、`commonjs` 或未指定）发生变化，它也会报错。它比较去除普通注释后的代码，并列出 JavaScript、TypeScript 和 TSX 中发生变化的编译指令。对 JSONC，它比较解析后的值：键顺序和尾逗号不影响结果，数组顺序、值或文件存在性变化会被拦下。退出码 `0` 表示未检出代码改动，`1` 表示检出代码改动并列出文件，`2` 表示出错。删掉的 docstring 会单独列出，因为 typer、click、FastAPI 这类框架可能读取 `__doc__`。
 
 ```sh
 no-comments verify-strip --base HEAD
@@ -214,4 +214,5 @@ addopts = "--jaxtyping-packages=my_pkg,beartype.beartype"
 - Shell 文件按 Bash 语法解析，不支持通过 `zsh` shebang 识别脚本。删除 CRLF 行尾的注释可能改变 Bash 收到的参数，而校验未必能发现；由不换行空格分隔的多段注释可能无法只删中段。见 [#30](https://github.com/AtticusZeller/no-comments/issues/30)。
 - `check` 和 `audit` 遇到非 UTF-8 文件或 Python 解析失败时警告并跳过；Python 语法受运行工具的 Python 版本限制。`strip` 和 `verify-strip` 遇到非 UTF-8 源码会报错。UTF-8 可以带字节顺序标记（BOM）。
 - `check` 和 `audit` 会对无法解析的目标 JavaScript、TypeScript、TSX 或 JSONC 文件报错。JavaScript 使用 TSX 语法提取注释，不代替运行时或项目的语法检查。模块属性里的 Unicode 换行、同文本注释的定位和换行后的重导出 `with` 仍有边界问题，见 [#32](https://github.com/AtticusZeller/no-comments/issues/32)。
+- JavaScript 的 JSDoc 保护会把正文和反引号示例中的类型标签一并保留，也会拒绝改写其相邻的空白或普通注释，即使这些改动不影响编译结果。
 - JavaScript、TypeScript 和 TSX 的清理仍需跑项目自己的类型检查（如有）。`verify-strip` 可能漏报编译指令覆盖范围变化或非法尾逗号，也可能误识别 `@jsxRuntime` 或拒绝合法的自动分号插入写法。见 [#35](https://github.com/AtticusZeller/no-comments/issues/35)。

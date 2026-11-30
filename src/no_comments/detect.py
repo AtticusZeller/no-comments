@@ -64,31 +64,36 @@ def package_files(path: Path) -> Iterator[Path]:
             yield parent / "package.json"
 
 
-def _disk_package(path: Path) -> bytes | None:
+def read_package_file(path: Path) -> bytes | None:
     return path.read_bytes() if path.is_file() else None
+
+
+def package_type(data: bytes | None) -> str | None:
+    if data is None:
+        return None
+    try:
+        package = json.loads(data.decode("utf-8-sig"))
+    except (ValueError, RecursionError):
+        return None
+    if isinstance(package, dict):
+        kind = package.get("type")
+        if kind in ("module", "commonjs"):
+            return kind
+    return None
 
 
 def _javascript_language(path: Path, read_package: Callable[[Path], bytes | None]) -> str:
     for candidate in package_files(path):
         data = read_package(candidate)
-        if data is None:
-            continue
-        try:
-            package = json.loads(data.decode("utf-8-sig"))
-        except (ValueError, RecursionError):
-            break
-        if isinstance(package, dict):
-            kind = package.get("type")
-            if kind == "module":
-                return "javascript-module"
-            if kind == "commonjs":
-                return "javascript-script"
-        break
+        if data is not None:
+            return {"module": "javascript-module", "commonjs": "javascript-script"}.get(
+                package_type(data) or "", "javascript"
+            )
     return "javascript"
 
 
 def source_language(
-    path: Path, data: bytes, read_package: Callable[[Path], bytes | None] = _disk_package
+    path: Path, data: bytes, read_package: Callable[[Path], bytes | None] = read_package_file
 ) -> str | None:
     if path.suffix == ".js":
         return _javascript_language(path, read_package)

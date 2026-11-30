@@ -36,7 +36,7 @@ no-comments hook 拦住新增的注释，这个 skill 清理已有的注释和 d
 - 没有子 agent 能力的环境（比如没装扩展的 Pi）：自己按这份 prompt 重新审一遍，审查时只读不改。
 - 写注释的 agent 倾向于为自己的注释辩护，所以判定必须由一个新的视角做出，不要沿用写代码时的判断。
 
-JavaScript、TypeScript 和 TSX 的约束优先用类型、命名常量、可辨识联合类型、测试或 lint 规则表达，不把普通 JSDoc 换个前缀保留下来。编译器读取的指令（`@ts-expect-error`、`@ts-ignore`、`@ts-nocheck`、`@ts-check`、`@jsx`、`@jsxFrag`、`@jsxImportSource`、`@jsxRuntime` 及文件头三斜线指令）及 JavaScript 中带 `@type`、`@param`、`@typedef` 等类型或声明标签的 JSDoc 不按普通注释删除或改写。审查这类 JSDoc 时同时验证声明产物。其余需改动的编译指令按 WORKAROUND 或 ENCODE 单独处理：先调整类型、代码或编译器配置，再手动移除指令，并用项目类型检查验证；JSX 指令还要验证编译产物。`eslint-disable` 先验证 lint，确认不再需要才能 DELETE。默认放行项不在 audit 清单内，具体见 README 的「放行」一节。
+JavaScript、TypeScript 和 TSX 的约束优先用类型、命名常量、可辨识联合类型、测试或 lint 规则表达，不把普通 JSDoc 换个前缀保留下来。编译器读取的指令（`@ts-expect-error`、`@ts-ignore`、`@ts-nocheck`、`@ts-check`、`@jsx`、`@jsxFrag`、`@jsxImportSource`、`@jsxRuntime` 及文件头三斜线指令）及 JavaScript 中带 `@type`、`@param`、`@typedef` 等类型或声明标签的 JSDoc 不按普通注释删除或改写。这类 JSDoc 块及其与相邻代码之间的内容须保持原样；另行调整类型时，同时验证声明产物。其余需改动的编译指令按 WORKAROUND 或 ENCODE 单独处理：先调整类型、代码或编译器配置，再手动移除指令，并用项目类型检查验证；JSX 指令还要验证编译产物。`eslint-disable` 先验证 lint，确认不再需要才能 DELETE。默认放行项不在 audit 清单内，具体见 README 的「放行」一节。
 
 JSONC 中复述字段或划分小节的注释按普通注释审查。可以用配置的 schema 或实际加载配置的测试表达约束。第一批改动不能改键或值。
 
