@@ -290,7 +290,6 @@ def slash_keep_body(review: Review) -> str:
 
 
 _SLASH_BLANK = re.compile(r"[\s\ufeff]*")
-_JS_NEWLINES = re.compile(rb"\r\n|[\r\n]|\xe2\x80[\xa8\xa9]")
 
 
 def _slash_edit(
@@ -362,7 +361,7 @@ def rewrite_slash_comments(
         if document is None:
             spans = typescript.comment_spans(original, lang)
             directives = typescript.compiler_directives(source, lang)
-            newlines = _JS_NEWLINES
+            newlines = typescript.LINE_BREAK
         else:
             spans = document.comments
             directives = []
