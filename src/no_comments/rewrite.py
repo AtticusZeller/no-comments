@@ -287,15 +287,14 @@ def ts_keep_body(review: Review) -> str:
 
 
 _TS_BLANK = re.compile(r"[\s\ufeff]*")
-_TS_NEWLINE = re.compile(rb"\r\n|[\r\n]|\xe2\x80[\xa8\xa9]")
 
 
 def _ts_edit(data: bytes, span: typescript.CommentSpan, action: Review) -> tuple[int, int, bytes]:
     start, end = span.start, span.end
     original = data[start:end]
-    newline = _TS_NEWLINE.search(original)
+    newline = typescript.LINE_BREAK.search(original)
     line_comment = original.startswith(b"//")
-    line_end = _TS_NEWLINE.search(data, end)
+    line_end = typescript.LINE_BREAK.search(data, end)
     suffix_end = line_end.start() if line_end is not None else len(data)
     if action.decision == "KEEP":
         body = ts_keep_body(action).encode()
@@ -327,16 +326,16 @@ def _apply_ts_edits(data: bytes, edits: list[tuple[int, int, bytes]]) -> bytes:
     affected: set[int] = set()
     for start, end, replacement in sorted(edits):
         intact = data[pos:start]
-        row += len(_TS_NEWLINE.findall(intact))
-        end_row = row + len(_TS_NEWLINE.findall(replacement))
+        row += len(typescript.LINE_BREAK.findall(intact))
+        end_row = row + len(typescript.LINE_BREAK.findall(replacement))
         affected.update(range(row, end_row + 1))
         parts.extend((intact, replacement))
         row = end_row
         pos = end
     parts.append(data[pos:])
     output = b"".join(parts)
-    lines = _TS_NEWLINE.split(output)
-    endings = [*_TS_NEWLINE.findall(output), b""]
+    lines = typescript.LINE_BREAK.split(output)
+    endings = [*typescript.LINE_BREAK.findall(output), b""]
     return b"".join(
         line + ending
         for i, (line, ending) in enumerate(zip(lines, endings, strict=True))

@@ -1,5 +1,5 @@
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 
 _MARKERS = re.compile(r"^[#\s]+")
@@ -20,6 +20,12 @@ class Comment:
     content: str | None = None
     end_line: int = 0
     file_header: bool = False
+    git_lines: range | None = field(default=None, compare=False)
+    code_prefix: str = field(default="", compare=False)
+
+    @property
+    def diff_lines(self) -> range:
+        return self.git_lines if self.git_lines is not None else self.lines
 
     @property
     def body(self) -> str:

@@ -31,7 +31,7 @@ repos:
 
 ### 什么算新增
 
-一条注释要同时满足两个条件才会被报告：它在这次新增或修改的行上；在这次改动涉及的所有文件里，同样的文本改动后比改动前出现得多。同一文件的 diff 替换块内，先按文本配对保留的注释，再分配新增次数；插入或删除代码行导致注释移位不影响配对。比较时忽略注释标记和首尾空白，TypeScript 块注释还忽略续行缩进和行首的装饰性 `*`。所以下面这些情况都不会被报：
+一条注释要同时满足两个条件才会被报告：它在这次新增或修改的行上；在这次改动涉及的所有文件里，同样的文本改动后比改动前出现得多。同一文件的 diff 替换块内，先按文本配对保留的注释，再分配新增次数；TypeScript 同文本注释有新增时，优先匹配行内前缀相近的旧注释。TypeScript 的诊断行号按语言的换行规则计算，Git diff 匹配仍按 Git 的 LF 行计算。比较时忽略注释标记和首尾空白，TypeScript 块注释还忽略续行缩进和行首的装饰性 `*`。所以下面这些情况都不会被报：
 
 - 给文件改名，包括改名时顺带改了别的内容；
 - 只改代码、不改注释，比如把 `x = 1  # note` 改成 `x = 2  # note`；
@@ -198,5 +198,5 @@ addopts = "--jaxtyping-packages=my_pkg,beartype.beartype"
 - 同一次改动里删掉一条注释、同时在任一改动的文件里新加一条文本相同的注释，会被当成移动，不报告。
 - Shell 文件按 Bash 语法解析，不支持通过 `zsh` shebang 识别脚本。删除 CRLF 行尾的注释可能改变 Bash 收到的参数，而校验未必能发现；由不换行空格分隔的多段注释可能无法只删中段。见 [#30](https://github.com/AtticusZeller/no-comments/issues/30)。
 - `check` 和 `audit` 遇到非 UTF-8 文件或 Python 解析失败时警告并跳过；Python 语法受运行工具的 Python 版本限制。`strip` 和 `verify-strip` 遇到非 UTF-8 源码会报错。UTF-8 可以带字节顺序标记（BOM）。
-- `check` 和 `audit` 会对无法解析的目标 TypeScript 或 TSX 文件报错。模块属性里的 Unicode 换行、同文本注释的定位和换行后的重导出 `with` 仍有边界问题，见 [#32](https://github.com/AtticusZeller/no-comments/issues/32)。
+- `check` 和 `audit` 会对无法解析的目标 TypeScript 或 TSX 文件报错。模块属性的 `with` 在导入声明中可以另起一行，在重导出声明中必须与模块路径在同一行。
 - TypeScript 和 TSX 的清理仍需跑项目自己的类型检查。`verify-strip` 可能漏报编译指令覆盖范围变化或非法尾逗号，也可能误识别 `@jsxRuntime` 或拒绝合法的自动分号插入写法。见 [#35](https://github.com/AtticusZeller/no-comments/issues/35)。

@@ -1,7 +1,7 @@
 import re
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import tree_sitter_typescript
 from tree_sitter import Language, Node, Parser, Query, QueryCursor
@@ -22,7 +22,7 @@ _REFERENCE = re.compile(rf"{REFERENCE_PREFIX}(?:[ \t]+{_ATTRIBUTE.pattern})+[ \t
 _BLOCK_MARGIN = re.compile(r"^[ \t]*\* ?", re.MULTILINE)
 
 
-_LINE_BREAK = re.compile(rb"[\r\n]|\xe2\x80[\xa8\xa9]")
+LINE_BREAK = re.compile(rb"\r\n|[\r\n]|\xe2\x80[\xa8\xa9]")
 _NO_LINE_BREAK_AFTER = {"return", "throw", "break", "continue", "yield", "async"}
 _NO_LINE_BREAK_BEFORE = {"++", "--", "=>"}
 TS_LANGUAGES = {"typescript", "tsx"}
@@ -213,7 +213,9 @@ def _mask_attributes(parser: Parser, query: Query, clause: bytes) -> tuple[bytes
             or value.type != "string"
         ):
             return None
-    masked = bytearray(re.sub(rb"[^\r\n]", b" ", clause))
+    masked = bytearray(b" " * len(clause))
+    for line_break in LINE_BREAK.finditer(clause):
+        masked[line_break.start() : line_break.end()] = line_break[0]
     for comment in QueryCursor(query).captures(root).get("comment", []):
         start, end = comment.start_byte - len(prefix), comment.end_byte - len(prefix)
         masked[start:end] = clause[start:end]
@@ -227,7 +229,7 @@ def _mask_attributes(parser: Parser, query: Query, clause: bytes) -> tuple[bytes
 
 def _recover_attributes(
     root: Node, parser: Parser, query: Query, data: bytes, adjusted: bytearray
-) -> dict[tuple[int, int], Syntax]:
+) -> dict[tuple[int, int], tuple[int, Syntax]]:
     tokens = list(_tokens(root))
     sources = {}
     for i, (source, keyword, opening) in enumerate(
@@ -244,16 +246,18 @@ def _recover_attributes(
         if (result := _mask_attributes(parser, query, data[start:end])) is not None:
             masked, syntax = result
             adjusted[start:end] = masked
-            sources[(source.start_byte, source.end_byte)] = syntax
+            sources[(source.start_byte, source.end_byte)] = (start, syntax)
     return sources
 
 
-def _is_module_source(root: Node, start: int, end: int) -> bool:
+def _attribute_context(root: Node, data: bytes, start: int, end: int, keyword: int) -> bool:
     node = root.descendant_for_byte_range(start, end)
     if node is None or (parent := node.parent) is None:
         return False
-    return parent.type in {"import_statement", "export_statement"} and (
-        parent.child_by_field_name("source") == node
+    if parent.child_by_field_name("source") != node:
+        return False
+    return parent.type == "import_statement" or (
+        parent.type == "export_statement" and LINE_BREAK.search(data, end, keyword) is None
     )
 
 
@@ -279,9 +283,12 @@ def _parse(data: bytes, language: Language, extras: dict[int, Syntax]) -> Node:
                 changed = True
         if changed:
             root = parser.parse(bytes(adjusted)).root_node
-    if root.has_error or not all(_is_module_source(root, *source) for source in sources):
+    if root.has_error or not all(
+        _attribute_context(root, data, start, end, keyword)
+        for (start, end), (keyword, _) in sources.items()
+    ):
         raise TypeScriptParseError("could not parse TypeScript or TSX with Tree-sitter")
-    extras.update({end: syntax for (_, end), syntax in sources.items()})
+    extras.update({end: syntax for (_, end), (_, syntax) in sources.items()})
     return root
 
 
@@ -313,13 +320,18 @@ def _comment_nodes(root: Node, language: Language) -> list[Node]:
 def comment_spans(data: bytes, lang: str) -> list[CommentSpan]:
     language = _TSX if lang == "tsx" else _TS
     root = _parse(data, language, {})
-    lines = data.split(b"\n")
+    line_starts = [0, *(m.end() for m in LINE_BREAK.finditer(data))]
+    git_starts = [0, *(m.end() for m in re.finditer(rb"\n", data))]
     header_end = _header_end(root)
     comments = []
     for node in _comment_nodes(root, language):
-        row, byte_col = node.start_point
-        col = len(lines[row][:byte_col].decode("utf-8")) + 1
-        text = data[node.start_byte : node.end_byte].decode("utf-8")
+        start, end = node.start_byte, node.end_byte
+        line = bisect_right(line_starts, start)
+        line_end = bisect_right(line_starts, end - 1)
+        prefix = data[line_starts[line - 1] : start].decode()
+        col = len(prefix) + 1
+        git_lines = range(bisect_right(git_starts, start), bisect_right(git_starts, end - 1) + 1)
+        text = data[start:end].decode()
         parent = node.parent
         wrapper = (
             (parent.start_byte, parent.end_byte)
@@ -327,14 +339,18 @@ def comment_spans(data: bytes, lang: str) -> list[CommentSpan]:
             else None
         )
         if text.startswith("//"):
-            for item in _line_comments(row + 1, col, text, node.start_byte < header_end):
-                start = node.start_byte + len(text[: item.col - col].encode())
-                comments.append(CommentSpan(item, start, start + len(item.text.encode()), wrapper))
+            for item in _line_comments(line, col, text, start < header_end):
+                offset = start + len(text[: item.col - col].encode())
+                item = replace(item, git_lines=git_lines, code_prefix=prefix.strip())
+                comments.append(CommentSpan(item, offset, offset + len(item.text.encode()), wrapper))
         else:
             body = _BLOCK_MARGIN.sub("", text[2:-2])
             content = "\n".join(line.strip() for line in body.splitlines()).strip()
-            item = Comment(row + 1, col, text, content=content, end_line=node.end_point.row + 1)
-            comments.append(CommentSpan(item, node.start_byte, node.end_byte, wrapper))
+            item = Comment(
+                line, col, text, content=content, end_line=line_end,
+                git_lines=git_lines, code_prefix=prefix.strip(),
+            )
+            comments.append(CommentSpan(item, start, end, wrapper))
     return comments
 
 
@@ -394,11 +410,11 @@ def _directive_names(text: str, header: bool) -> tuple[list[str], bool]:
 
 
 def _suppression_target(data: bytes, end: int, token_offsets: list[int]) -> int:
-    newline = _LINE_BREAK.search(data, end)
+    newline = LINE_BREAK.search(data, end)
     if newline is None:
         return -1
     start = newline.end()
-    for line in _LINE_BREAK.finditer(data, start):
+    for line in LINE_BREAK.finditer(data, start):
         content = data[start : line.start()].decode().strip()
         if content and not content.startswith("//"):
             break
@@ -459,7 +475,7 @@ def _normalize_comment_breaks(data: bytes, language: Language, root: Node) -> by
     adjusted: bytearray | None = None
     for node in _comment_nodes(root, language):
         start, end = node.start_byte, node.end_byte
-        if data[start : start + 2] == b"/*" and (line := _LINE_BREAK.search(data, start, end)):
+        if data[start : start + 2] == b"/*" and (line := LINE_BREAK.search(data, start, end)):
             if adjusted is None:
                 adjusted = bytearray(data)
             adjusted[start:end] = b" " * (end - start)
@@ -501,7 +517,7 @@ def code_signature(source: str, lang: str) -> Syntax:
             if (
                 previous is not None
                 and (previous.type in _NO_LINE_BREAK_AFTER or node.type in _NO_LINE_BREAK_BEFORE)
-                and _LINE_BREAK.search(data, previous.end_byte, node.start_byte)
+                and LINE_BREAK.search(data, previous.end_byte, node.start_byte)
             ):
                 result.append(("restricted_line_break", b""))
             previous = node

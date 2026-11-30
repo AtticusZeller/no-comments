@@ -247,6 +247,44 @@ def test_module_syntax_variants_are_checked_and_audited(
     assert capsys.readouterr().out.splitlines() == expected
 
 
+def test_recovered_attribute_preserves_unicode_comment_boundaries(repo, capsys):
+    source = (
+        'export * from "./dep" with { custom: "x", // KEEP: external constraint\u2028'
+        'next: "y" // ordinary\u2029};\n'
+    )
+    repo.stage("a.ts", source)
+    expected = "a.ts:2:11: NC001 comment not allowed: // ordinary"
+    assert main(["check", "a.ts"]) == 1
+    assert capsys.readouterr().out.splitlines()[0] == expected
+    assert main(["audit", "a.ts"]) == 0
+    assert capsys.readouterr().out.splitlines() == [expected]
+
+
+@pytest.mark.parametrize("separator", ["\r", "\r\n", "\u2028", "\u2029"])
+def test_typescript_reports_physical_lines_and_matches_git_lines(repo, capsys, separator):
+    repo.stage("a.ts", f"const π = 1;{separator}// ordinary\n")
+    assert main(["check", "a.ts"]) == 1
+    assert capsys.readouterr().out.splitlines()[0] == "a.ts:2:1: NC001 comment not allowed: // ordinary"
+
+
+def test_git_hunk_does_not_mark_unchanged_unicode_lines_as_added(repo, capsys):
+    repo.write("a.ts", "let a = 0;\u2028a++;\na++; // same\n")
+    repo.commit()
+    repo.stage("a.ts", "let a = 0;\u2028a++;\na++; // same\na++; // same\n")
+    assert main(["check", "a.ts"]) == 1
+    assert capsys.readouterr().out.splitlines()[0] == "a.ts:4:6: NC001 comment not allowed: // same"
+
+
+@pytest.mark.parametrize("gap", ["\n", "\r", "\u2028", "\u2029", " /* note\n */ "])
+def test_module_attribute_line_break_is_only_allowed_on_import(repo, capsys, gap):
+    repo.stage("a.ts", f'export * from "./dep"{gap}with {{ custom: "x" }};\n')
+    assert main(["check", "a.ts"]) == 2
+    assert "could not parse TypeScript" in capsys.readouterr().err
+    repo.stage("a.ts", f'import "./dep"{gap}with {{ custom: "x" }}; // ordinary\n')
+    assert main(["check", "a.ts"]) == 1
+    assert "// ordinary" in capsys.readouterr().out
+
+
 def test_attribute_recovery_preserves_comments_but_not_markers_inside_strings():
     source = (
         'export * from "./dep" /* before */ with {\n'
@@ -292,6 +330,17 @@ def test_shifted_retained_comment_does_not_take_duplicate_slot(repo, capsys, bef
         assert [line for line in out.splitlines() if "NC001" in line] == [
             "z.ts:1:21: NC001 comment not allowed: // same"
         ]
+
+
+@pytest.mark.parametrize("added", [0, 1, 2])
+def test_new_duplicate_is_reported_within_replacement_block(repo, capsys, added):
+    repo.write("a.ts", "export const a = 1; // same\nexport const b = 1; // same\n")
+    repo.commit()
+    lines = ["export const a = 2; // same\n", "export const b = 2; // same\n"]
+    lines.insert(added, "export const z = 0; // same\n")
+    repo.stage("a.ts", "".join(lines))
+    assert main(["check", "a.ts"]) == 1
+    assert capsys.readouterr().out.splitlines()[0] == f"a.ts:{added + 1}:21: NC001 comment not allowed: // same"
 
 
 @pytest.fixture(
