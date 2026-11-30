@@ -1,6 +1,6 @@
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Mapping, Sequence, Set
-from os.path import commonprefix
+from itertools import takewhile
 
 from no_comments.diff import Replacement
 from no_comments.langs import Comment, Kind
@@ -24,14 +24,18 @@ def _in_ranges(comments: Sequence[Comment], ranges: Iterable[range]) -> Iterator
         yield comments[start:end]
 
 
+def _matching_tokens(before: tuple[bytes, ...], after: tuple[bytes, ...]) -> int:
+    return sum(1 for _ in takewhile(lambda pair: pair[0] == pair[1], zip(before, after, strict=False)))
+
+
 def _match_prefixes(candidates: Sequence[Comment], matches: Sequence[Comment]) -> Iterator[Comment]:
     remaining = dict.fromkeys(matches)
-    by_prefix: dict[str, list[Comment]] = defaultdict(list)
+    by_prefix: dict[tuple[bytes, ...], list[Comment]] = defaultdict(list)
     for match in reversed(matches):
         by_prefix[match.code_prefix].append(match)
     unmatched = []
     for candidate in candidates:
-        if candidate.code_prefix and (exact := by_prefix.get(candidate.code_prefix)):
+        if exact := by_prefix.get(candidate.code_prefix):
             match = exact.pop()
             del remaining[match]
             yield match
@@ -39,7 +43,7 @@ def _match_prefixes(candidates: Sequence[Comment], matches: Sequence[Comment]) -
             unmatched.append(candidate)
     for candidate in sorted(unmatched, key=lambda c: not c.code_prefix):
         match = max(
-            remaining, key=lambda c: len(commonprefix((candidate.code_prefix, c.code_prefix)))
+            remaining, key=lambda c: _matching_tokens(candidate.code_prefix, c.code_prefix)
         )
         del remaining[match]
         yield match
