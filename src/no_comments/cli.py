@@ -38,7 +38,7 @@ from no_comments.strip import run_verify_strip
 EXTRACTORS: dict[str, Callable[[str], list[Comment]]] = {
     "python": python.extract,
     "shell": shell.extract,
-    "jsonc": jsonc.extract,
+    **{lang: partial(jsonc.extract, lang=lang) for lang in jsonc.LANGUAGES},
     **{lang: partial(typescript.extract, lang=lang) for lang in typescript.LANGUAGES},
 }
 

@@ -1,5 +1,5 @@
 import re
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections.abc import Iterator
 from dataclasses import dataclass
 
@@ -12,7 +12,11 @@ _TS = Language(tree_sitter_typescript.language_typescript())
 _TSX = Language(tree_sitter_typescript.language_tsx())
 LANGUAGES = {"typescript": _TS, "tsx": _TSX, "javascript": _TSX}
 _PARSERS = {language: Parser(language) for language in set(LANGUAGES.values())}
-_QUERIES = {language: Query(language, "(comment) @comment") for language in _PARSERS}
+_COMMENT_NODES = ("comment", "html_comment")
+_COMMENT_QUERY = "[" + " ".join(f"({name})" for name in _COMMENT_NODES) + "] @comment"
+_QUERIES = {language: Query(language, _COMMENT_QUERY) for language in _PARSERS}
+ANNEX_B_MARKERS = (b"<!--", b"-->")
+_BARE_CR = re.compile(rb"\r(?!\n)")
 _SEGMENT = re.compile(r"[ \t]+(?=//)(?!//(?:[a-zA-Z0-9-]+\.)+[a-zA-Z0-9-]+(?=[/:?#\s]|$))")
 BIOME_PREFIX = "biome-ignore"
 REFERENCE_PREFIX = "<reference"
@@ -51,6 +55,20 @@ _PRAGMA_LABELS = {
     "jsximportsource": "jsxImportSource",
     "jsxruntime": "jsxRuntime",
 }
+_JSDOC_TAGS = {
+    "arg", "argument", "augments", "callback", "class", "constructor", "deprecated",
+    "enum", "extends", "implements", "import", "internal", "overload", "override",
+    "param", "private", "prop", "property", "protected", "public", "readonly", "return",
+    "returns", "satisfies", "template", "this", "type", "typedef",
+}
+_JSDOC_TAG = re.compile(r"\{@(?:link|linkcode|linkplain)\b[^}]*\}|(?<![\w@])@([A-Za-z][\w-]*)")
+
+
+@dataclass(frozen=True)
+class JSDocTarget:
+    token: int
+    leading: bool
+    order: int
 
 
 @dataclass(frozen=True)
@@ -59,10 +77,10 @@ class CompilerDirective:
     start: int
     end: int
     text: str
-    target: int | None = None
+    target: int | JSDocTarget | None = None
 
     @property
-    def identity(self) -> tuple[str, int | None]:
+    def identity(self) -> tuple[str, int | JSDocTarget | None]:
         return self.text, self.target
 
 
@@ -97,7 +115,15 @@ def is_directive(comment: Comment) -> bool:
     return _BIOME.match(comment.body) is not None
 
 
+def _jsdoc_tags(text: str) -> list[str]:
+    if not text.startswith("/**"):
+        return []
+    return [tag for tag in _JSDOC_TAG.findall(text[3:-2]) if tag in _JSDOC_TAGS]
+
+
 def is_javascript_compiler_directive(comment: Comment) -> bool:
+    if _jsdoc_tags(comment.text):
+        return True
     if not comment.file_header:
         return False
     names, _ = _directive_names(comment.text, comment.file_header)
@@ -134,7 +160,7 @@ def _unsupported_modifier(node: Node, data: bytes) -> Node | None:
         return None
     text = data[error.start_byte : error.end_byte]
     on_right = (child for child in node.children if child.start_byte >= error.end_byte)
-    following = next((child for child in on_right if child.type != "comment"), None)
+    following = next((child for child in on_right if child.type not in _COMMENT_NODES), None)
     if following is not None:
         if (
             node.type == "export_statement"
@@ -160,13 +186,16 @@ def _error_nodes(root: Node) -> Iterator[Node]:
         stack.extend(child for child in reversed(node.children) if child.has_error)
 
 
-def _tokens(root: Node) -> Iterator[Node]:
+def _tokens(root: Node, *, enter_templates: bool = False) -> Iterator[Node]:
+    literals = {"string", "regex", "jsx_text"}
+    if not enter_templates:
+        literals.add("template_string")
     stack = [root]
     while stack:
         node = stack.pop()
-        if node.type == "comment":
+        if node.type in _COMMENT_NODES:
             continue
-        if node.type in {"string", "template_string", "regex", "jsx_text"} or not node.child_count:
+        if node.type in literals or not node.child_count:
             if not node.is_missing:
                 yield node
         else:
@@ -199,7 +228,7 @@ def _mask_attributes(parser: Parser, query: Query, clause: bytes) -> tuple[bytes
     if attributes is None:
         return None
     for item in attributes.named_children:
-        if item.type == "comment":
+        if item.type in _COMMENT_NODES:
             continue
         key, value = item.child_by_field_name("key"), item.child_by_field_name("value")
         if (
@@ -254,9 +283,28 @@ def _is_module_source(root: Node, start: int, end: int) -> bool:
     )
 
 
+def _normalize_annex_b_breaks(data: bytes, language: Language, root: Node) -> bytes:
+    if _BARE_CR.search(data) is None:
+        return data
+    adjusted = None
+    for node in _comment_nodes(root, language):
+        if node.type != "html_comment":
+            continue
+        for line in _BARE_CR.finditer(data, node.start_byte, node.end_byte + 1):
+            if line.start() < node.end_byte:
+                if adjusted is None:
+                    adjusted = bytearray(data)
+                adjusted[line.start()] = 10
+    return data if adjusted is None else bytes(adjusted)
+
+
 def _parse(data: bytes, language: Language, extras: dict[int, Syntax]) -> Node:
     parser = _PARSERS[language]
     root = parser.parse(data).root_node
+    normalized = _normalize_annex_b_breaks(data, language, root)
+    if normalized is not data:
+        data = normalized
+        root = parser.parse(data).root_node
     if not root.has_error:
         return root
     adjusted = bytearray(data)
@@ -287,7 +335,7 @@ def _empty_jsx(node: Node) -> bool:
         node.type == "jsx_expression"
         and node.parent is not None
         and node.parent.type == "jsx_element"
-        and all(child.type == "comment" for child in node.named_children)
+        and all(child.type in _COMMENT_NODES for child in node.named_children)
     )
 
 
@@ -296,7 +344,7 @@ def _header_end(root: Node) -> int:
         (
             node.start_byte
             for node in root.named_children
-            if node.type not in {"comment", "hash_bang_line"}
+            if node.type not in _COMMENT_NODES and node.type != "hash_bang_line"
         ),
         root.end_byte,
     )
@@ -310,12 +358,12 @@ def _comment_nodes(root: Node, language: Language) -> list[Node]:
 def comment_spans(data: bytes, lang: str) -> list[CommentSpan]:
     language = LANGUAGES[lang]
     root = _parse(data, language, {})
-    lines = data.split(b"\n")
+    starts = [0, *(match.end() for match in re.finditer(rb"\n", data))]
     header_end = _header_end(root)
     comments = []
     for node in _comment_nodes(root, language):
-        row, byte_col = node.start_point
-        col = len(lines[row][:byte_col].decode("utf-8")) + 1
+        row = bisect_right(starts, node.start_byte)
+        col = len(data[starts[row - 1] : node.start_byte].decode()) + 1
         text = data[node.start_byte : node.end_byte].decode("utf-8")
         parent = node.parent
         wrapper = (
@@ -323,13 +371,24 @@ def comment_spans(data: bytes, lang: str) -> list[CommentSpan]:
             if parent is not None and _empty_jsx(parent)
             else None
         )
-        if text.startswith("//"):
-            for item in _line_comments(row + 1, col, text, node.start_byte < header_end):
+        if node.type == "html_comment":
+            text = text.rstrip()
+            marker = next(mark for mark in ANNEX_B_MARKERS if data.startswith(mark, node.start_byte))
+            item = Comment(row, col, text, content=text[len(marker) :].strip())
+            comments.append(
+                CommentSpan(item, node.start_byte, node.start_byte + len(text.encode()), wrapper)
+            )
+        elif text.startswith("//"):
+            for item in _line_comments(row, col, text, node.start_byte < header_end):
                 start = node.start_byte + len(text[: item.col - col].encode())
                 comments.append(CommentSpan(item, start, start + len(item.text.encode()), wrapper))
         else:
             item = block_comment(
-                row + 1, col, text, node.end_point.row + 1, file_header=node.start_byte < header_end
+                row,
+                col,
+                text,
+                bisect_right(starts, node.end_byte),
+                file_header=node.start_byte < header_end,
             )
             comments.append(CommentSpan(item, node.start_byte, node.end_byte, wrapper))
     return comments
@@ -337,7 +396,6 @@ def comment_spans(data: bytes, lang: str) -> list[CommentSpan]:
 
 def extract(source: str, lang: str = "typescript") -> list[Comment]:
     return [span.comment for span in comment_spans(source.encode(), lang)]
-
 
 
 def _jsx_text(text: bytes) -> bytes:
@@ -356,9 +414,9 @@ def _optional_trailing_comma(node: Node) -> bool:
     if node.type != "," or node.parent is None or node.parent.type not in _OPTIONAL_COMMA_LISTS:
         return False
     before, after = node.prev_sibling, node.next_sibling
-    while before is not None and before.type == "comment":
+    while before is not None and before.type in _COMMENT_NODES:
         before = before.prev_sibling
-    while after is not None and after.type == "comment":
+    while after is not None and after.type in _COMMENT_NODES:
         after = after.next_sibling
     return (
         before is not None
@@ -377,7 +435,7 @@ def _directive_names(text: str, header: bool) -> tuple[list[str], bool]:
                 return [f"@{match[1].lower()}"], False
             if match := _TRIPLE_SLASH.match(text):
                 return [f"/// <{match[1].lower()}>"], False
-    else:
+    elif text.startswith("/*"):
         last_line = re.split(r"[\r\n\u2028\u2029]", text)[-1]
         if match := _BLOCK_SUPPRESSION.match(last_line):
             return [f"@{match[1]}"], True
@@ -403,6 +461,37 @@ def _suppression_target(data: bytes, end: int, token_offsets: list[int]) -> int:
     return target if target < len(token_offsets) else -1
 
 
+def _jsdoc_directives(data: bytes, root: Node, comments: list[Node]) -> list[CompilerDirective]:
+    typed = []
+    for node in comments:
+        raw = data[node.start_byte : node.end_byte].decode()
+        if tags := _jsdoc_tags(raw):
+            typed.append((node, raw, tags))
+    if not typed:
+        return []
+    tokens = [
+        token for token in _tokens(root, enter_templates=True) if not _optional_trailing_comma(token)
+    ]
+    offsets = [token.start_byte for token in tokens]
+    directives = []
+    last_index = -1
+    order = 0
+    for node, raw, tags in typed:
+        index = bisect_left(offsets, node.end_byte)
+        leading = (
+            index == 0
+            or _LINE_BREAK.search(data, tokens[index - 1].end_byte, node.start_byte) is not None
+        )
+        order = order + 1 if index == last_index else 0
+        last_index = index
+        target = JSDocTarget(index, leading, order)
+        directives.extend(
+            CompilerDirective(f"JSDoc @{tag}", node.start_byte, node.end_byte, raw, target)
+            for tag in dict.fromkeys(tags)
+        )
+    return directives
+
+
 def compiler_directives(source: str, lang: str) -> list[CompilerDirective]:
     data = source.encode()
     language = LANGUAGES[lang]
@@ -410,7 +499,8 @@ def compiler_directives(source: str, lang: str) -> list[CompilerDirective]:
     header_end = _header_end(root)
     directives = []
     token_offsets: list[int] | None = None
-    for node in _comment_nodes(root, language):
+    comments = _comment_nodes(root, language)
+    for node in comments:
         raw = data[node.start_byte : node.end_byte].decode()
         names, suppression = _directive_names(raw, node.start_byte < header_end)
         if names and (triple := _TRIPLE_SLASH.match(raw)):
@@ -428,6 +518,8 @@ def compiler_directives(source: str, lang: str) -> list[CompilerDirective]:
             )
             for name in names
         )
+    if lang == "javascript":
+        directives.extend(_jsdoc_directives(data, root, comments))
     return directives
 
 
@@ -476,7 +568,7 @@ def code_signature(source: str, lang: str) -> Syntax:
     stack: list[tuple[Node, bool]] = [(root, False)]
     while stack:
         node, end = stack.pop()
-        if node.type == "comment" or _empty_jsx(node) or _optional_trailing_comma(node):
+        if node.type in _COMMENT_NODES or _empty_jsx(node) or _optional_trailing_comma(node):
             continue
         if node.type == "jsx_text":
             if text := _jsx_text(data[node.start_byte : node.end_byte]):

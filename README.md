@@ -75,6 +75,7 @@ JavaScript 还放行 `eslint-disable-line` 和 `eslint-disable-next-line`。`pre
 另有以下几条放行：
 
 - 第 1 行的 shebang（`#!`）。Python 第 1、2 行里含 `coding:` 或 `coding=` 的编码声明。
+- JavaScript 里含 `@param`、`@type`、`@typedef` 等类型或声明标签的 JSDoc。`strip` 不会删除或改写，`verify-strip` 会检查其内容和位置是否改变。
 - docstring 的内容去掉开头空白后以 `KEEP:` 开头，比如 `"""KEEP: <原因>"""`。docstring 不适用表里的其他前缀。
 - 用 `--allow REGEX` 追加的规则，按去掉注释符号后的文本做 `re.search`，对注释和 docstring 都生效，可以写多次，比如在 hook 配置里写 `args: [--allow, '^TODO\(']`。
 
@@ -88,8 +89,8 @@ JavaScript 还放行 `eslint-disable-line` 和 `eslint-disable-next-line`。`pre
 
 - Python（`.py`、`.pyi`）和 Shell（`.sh`、`.bash`）。其他扩展名或无扩展名的脚本也可通过首行 shebang 识别：Python 解释器名是 `python` 或带数字版本后缀，Shell 是 `sh`、`bash`、`dash`、`ksh`、`ash`。
 - TypeScript（`.ts`，含 `.d.ts`）和 TSX（`.tsx`）。
-- JavaScript（`.js`、`.jsx`、`.mjs`、`.cjs`）。
-- JSONC（`*.jsonc`，包括 `biome.jsonc`；还包括任意目录下的 `tsconfig*.json`、`jsconfig*.json` 和 `.vscode/` 下直接包含的 `.json` 文件）。支持行注释、块注释及数组或对象的尾逗号。
+- JavaScript（`.js`、`.jsx`、`.mjs`、`.cjs`）。也识别 CommonJS 等脚本里的旧式行注释 `<!--` 和行首的 `-->`。
+- JSONC（`*.jsonc`，包括 `biome.jsonc`；还包括任意目录下的 `tsconfig*.json`、`jsconfig*.json` 和 `.vscode/` 下直接包含的 `.json` 文件）。支持行注释、块注释及数组或对象的尾逗号。空白或只含注释的 `tsconfig*.json` 和 `jsconfig*.json` 按空对象比较；其余 JSONC 必须有根值。
 
 pre-commit 将暂存的常规文本文件交给 CLI 判断语言。其余 `.json`（如 `package.json` 和 lock 文件）以及 CSS、HTML、YAML、TOML 和 Dockerfile 不在支持范围内。工具不递归解析字符串中的内嵌代码，例如 `bash -c '...'` 参数里的 Shell 注释。`verify-strip` 通过不代表这些文件没有改动。
 

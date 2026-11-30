@@ -101,6 +101,91 @@ def test_javascript_reports_inactive_and_lookalike_directives(repo, capsys):
     ]
 
 
+def test_javascript_type_jsdoc_is_allowed_but_cannot_be_stripped(repo, capsys):
+    name = "echo.mjs"
+    anchor = "const other = 1;"
+    jsdoc = "/** @param {string} s */"
+    code = "export function echo(s) { return s; }\n"
+    source = f"{anchor}\n{jsdoc}\n{code}"
+    sample = repo.stage(name, source)
+    assert main(["check", name]) == 0
+    assert findings(capsys) == []
+    repo.commit()
+    assert main(["audit", name]) == 0
+    assert findings(capsys) == []
+    repo.write("audit.txt", f"{name}:2:1: NC001 comment not allowed: {jsdoc}\n")
+    for action, suggestion in [("DELETE", "-"), ("KEEP", "// KEEP: external")]:
+        repo.write("review.txt", f"{name}:2:1 | {action} | obsolete | - | {suggestion}\n")
+        assert main(["strip", "review.txt", "--audit", "audit.txt"]) == 2
+        assert "JSDoc @param" in capsys.readouterr().err
+        assert sample.read_text() == source
+    for changed in (
+        f"{anchor}\n{code}",
+        source.replace("{string}", "{number}"),
+        f"{anchor} {jsdoc}\n{code}",
+    ):
+        sample.write_text(changed)
+        assert main(["verify-strip", name]) == 1
+        assert "compiler directive changed: JSDoc @param" in capsys.readouterr().out
+    sample.write_text(source.replace(jsdoc, f"{jsdoc}\n// ordinary"))
+    assert main(["verify-strip", name]) == 0
+
+
+def test_javascript_jsdoc_tags_and_ordinary_documentation_are_distinct(repo, capsys):
+    name = "types.cjs"
+    source = (
+        "/** @typedef {{ label: string }} Entry */\n"
+        "/** @type {Entry} */\n"
+        "const entry = { label: 'value' };\n"
+        "/** @returns {Entry} */\n"
+        "function get() { return entry; }\n"
+        "/** Documents the entry with {@link get}. */\n"
+        "module.exports = { entry, get };\n"
+    )
+    sample = repo.stage(name, source)
+    expected = [
+        f"{name}:6:1: NC001 comment not allowed: /** Documents the entry with {{@link get}}. */"
+    ]
+    assert main(["check", name]) == 1
+    assert findings(capsys) == expected
+    repo.commit()
+    assert main(["audit", name]) == 0
+    assert findings(capsys) == expected
+    repo.write("audit.txt", expected[0] + "\n")
+    repo.write("review.txt", f"{name}:6:1 | DELETE | obsolete | - | -\n")
+    assert main(["strip", "review.txt", "--audit", "audit.txt"]) == 0
+    assert main(["verify-strip", name]) == 0
+    assert sample.read_text() == source.replace("/** Documents the entry with {@link get}. */\n", "")
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"], ids=["lf", "crlf", "cr"])
+def test_commonjs_annex_b_line_comments_are_checked_and_stripped(repo, capsys, newline):
+    name = "legacy.cjs"
+    code = newline.join(['let i = 1;', 'module.exports = { result: i-->0, literal: "<!-- text -->" };', ''])
+    repo.write(name, code)
+    repo.commit()
+    source = f"<!-- banner{newline}{code}  --> footer{newline}"
+    sample = repo.stage(name, source)
+    footer = f"1:{len('<!-- banner' + newline + code) + 3}" if newline == "\r" else "4:3"
+    expected = [
+        f"{name}:1:1: NC001 comment not allowed: <!-- banner",
+        f"{name}:{footer}: NC001 comment not allowed: --> footer",
+    ]
+    assert main(["check", name]) == 1
+    assert findings(capsys) == expected
+    assert main(["audit", name]) == 0
+    assert findings(capsys) == expected
+    repo.commit()
+    sample.write_text(code)
+    assert main(["verify-strip", name]) == 0
+    sample.write_text(source)
+    strip_review(repo, expected)
+    assert sample.read_bytes() == f"{code}  --> KEEP: constraint{newline}".encode()
+    assert main(["verify-strip", name]) == 0
+    assert main(["audit", name]) == 0
+    assert findings(capsys) == []
+
+
 @pytest.mark.parametrize("name", JSONC_FILES)
 def test_jsonc_checks_and_strips_with_parsed_values(repo, capsys, name):
     before = (
@@ -171,12 +256,49 @@ def test_relative_vscode_config_is_detected_from_vscode_directory(repo, capsys, 
     assert findings(capsys) == ["settings.json:1:1: NC001 comment not allowed: // note"]
 
 
+@pytest.mark.parametrize("name", ["frontend/tsconfig.json", "tools/jsconfig.base.json"])
+def test_comments_only_typescript_and_javascript_configs_compare_as_empty_objects(repo, capsys, name):
+    repo.write(name, "")
+    repo.commit()
+    sample = repo.stage(name, "// default setup\n/* another explanation */\n")
+    expected = [
+        f"{name}:1:1: NC001 comment not allowed: // default setup",
+        f"{name}:2:1: NC001 comment not allowed: /* another explanation */",
+    ]
+    assert main(["check", name]) == 1
+    assert findings(capsys) == expected
+    repo.commit()
+    assert main(["audit", name]) == 0
+    assert findings(capsys) == expected
+    repo.write("audit.txt", "\n".join(expected) + "\n")
+    repo.write(
+        "review.txt",
+        "".join(f"{name}:{line}:1 | DELETE | obsolete | - | -\n" for line in (1, 2)),
+    )
+    assert main(["strip", "review.txt", "--audit", "audit.txt"]) == 0
+    assert sample.read_bytes() == b""
+    assert main(["verify-strip", name]) == 0
+    sample.write_text("{}\n")
+    assert main(["verify-strip", name]) == 0
+    sample.write_text('{"compilerOptions": {}}\n')
+    assert main(["verify-strip", name]) == 1
+    assert f"{name}: code changed" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize(
-    "source",
-    ['{"x": 1/* separator */2}', "[,]", "{,}", "[1,,]", "[NaN]", "/* unterminated", ""],
+    "name, source",
+    [
+        ("tsconfig.json", '{"x": 1/* separator */2}'),
+        ("tsconfig.json", "[,]"),
+        ("tsconfig.json", "{,}"),
+        ("tsconfig.json", "[1,,]"),
+        ("tsconfig.json", "[NaN]"),
+        ("tsconfig.json", "/* unterminated"),
+        ("biome.jsonc", ""),
+        (".vscode/settings.json", "// no root value\n"),
+    ],
 )
-def test_invalid_jsonc_does_not_pass(repo, capsys, source):
-    name = "tsconfig.json"
+def test_invalid_jsonc_does_not_pass(repo, capsys, name, source):
     repo.write(name, "{}\n")
     repo.commit()
     repo.stage(name, source)

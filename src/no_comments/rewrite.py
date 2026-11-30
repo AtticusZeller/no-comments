@@ -27,7 +27,7 @@ _LOCATION = re.compile(r"(.+):([1-9][0-9]*):([1-9][0-9]*)")
 _AUDIT = re.compile(r"(.+?:[1-9][0-9]*:[1-9][0-9]*): NC00[12] \w+ not allowed: ")
 _DECISIONS = {"DELETE", "KEEP", "WORKAROUND", "ENCODE"}
 _APPLY = {"DELETE", "KEEP"}
-_SLASH_LANGUAGES = {*typescript.LANGUAGES, "jsonc"}
+_SLASH_LANGUAGES = typescript.LANGUAGES.keys() | jsonc.LANGUAGES.keys()
 
 
 @dataclass(frozen=True)
@@ -299,13 +299,15 @@ def _slash_edit(
     start, end = span.start, span.end
     original = data[start:end]
     newline = newlines.search(original)
-    line_comment = original.startswith(b"//")
+    line_marker = next(
+        (mark for mark in (b"//", *typescript.ANNEX_B_MARKERS) if original.startswith(mark)), None
+    )
     line_end = newlines.search(data, end)
     suffix_end = line_end.start() if line_end is not None else len(data)
     if action.decision == "KEEP":
         body = slash_keep_body(action).encode()
-        if line_comment:
-            return start, end, b"// " + body
+        if line_marker is not None:
+            return start, end, line_marker + b" " + body
         separator = newline[0] if newline and data[end:suffix_end].strip(b" \t") else b" "
         return start, end, b"/* " + body + separator + b"*/"
     if span.wrapper is not None:
@@ -356,7 +358,7 @@ def rewrite_slash_comments(
 ) -> bytes | None:
     original = source.encode()
     try:
-        document = jsonc.parse(original) if lang == "jsonc" else None
+        document = jsonc.parse(original, lang) if lang in jsonc.LANGUAGES else None
         if document is None:
             spans = typescript.comment_spans(original, lang)
             directives = typescript.compiler_directives(source, lang)
@@ -409,7 +411,7 @@ def rewrite_slash_comments(
             )
             rewritten_spans = typescript.comment_spans(rewritten, lang)
         else:
-            rewritten_document = jsonc.parse(rewritten)
+            rewritten_document = jsonc.parse(rewritten, lang)
             same = document.value == rewritten_document.value
             rewritten_spans = rewritten_document.comments
         if not same:

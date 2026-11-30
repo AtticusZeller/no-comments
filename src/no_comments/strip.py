@@ -140,9 +140,13 @@ def verify(base: str, files: Sequence[str]) -> StripReport:
                     ]
             elif lang == "shell":
                 same = shell.code_lines(base_source) == shell.code_lines(work_source)
-            elif lang == "jsonc":
-                before = (jsonc.parse(base_source.encode()).value,) if base_bytes is not None else ()
-                after = (jsonc.parse(work_source.encode()).value,) if work_bytes is not None else ()
+            elif lang in jsonc.LANGUAGES:
+                before = (
+                    (jsonc.parse(base_source.encode(), lang).value,) if base_bytes is not None else ()
+                )
+                after = (
+                    (jsonc.parse(work_source.encode(), lang).value,) if work_bytes is not None else ()
+                )
                 same = before == after
             else:
                 changed = typescript.changed_directives(

@@ -46,10 +46,11 @@ def effective_shebang(data: bytes) -> bytes | None:
 
 
 def path_language(path: Path) -> str | None:
-    if path.suffix == ".json" and (
-        path.name.startswith(("tsconfig", "jsconfig")) or path.parent.name == ".vscode"
-    ):
-        return "jsonc"
+    if path.suffix == ".json":
+        if path.name.startswith(("tsconfig", "jsconfig")):
+            return "tsconfig"
+        if path.parent.name == ".vscode":
+            return "jsonc"
     return EXTENSIONS.get(path.suffix)
 
 
