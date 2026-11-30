@@ -158,6 +158,8 @@ no-comments strip /tmp/review.txt --audit /tmp/audit.txt
 
 审查表是 UTF-8 纯文本，每行格式为 `路径:行号:列号 | 判定 | 理由 | 证据 | 建议写法`。位置原样取自 audit；`KEEP` 的建议必须是一段完整的单行注释：Python 和 Shell 用 `# KEEP: ...`，TypeScript 和 TSX 用 `// KEEP: ...` 或 `/* KEEP: ... */`。TypeScript 和 TSX 改写时沿用原注释的形式与位置，保留 JSX 的花括号。其他判定可用 `-` 占位。命令只应用 `DELETE` 和 `KEEP`，保留 `WORKAROUND` 和 `ENCODE`。
 
+`strip` 拒绝改写位于 CRLF 行上的 Shell 注释，避免把原来属于注释的 CR 交给 Bash。`verify-strip` 检查 Shell 行尾 CR 是否改变，或是否从注释进入代码。Python 和 Shell 的多段注释支持用不换行空格分隔。
+
 删除 JSX 注释时，如果花括号中没有表达式或其他保留的注释，则一并移除花括号，并去掉因此形成的空行。如果删除会合并两个有内容的 JSX 文本子节点、改变语句结构或字面量，命令拒绝改写。生成文件应排除在审查范围外。编译器读取的注释指令不能由 `strip` 删除或改写成 KEEP，应按 WORKAROUND 或 ENCODE 处理。
 
 写入前，命令检查所有条目的位置、类型和前 60 个字符是否与原 audit 一致、路径是否经过符号链接，以及改写是否改变生效的 shebang 或 Python 编码声明。核对失败时退出 `2`，不写入任何文件。写入阶段遇到错误也退出 `2`，但不会撤销此前的写入，会报告已经写入的路径。
@@ -196,7 +198,7 @@ addopts = "--jaxtyping-packages=my_pkg,beartype.beartype"
 ## 已知局限
 
 - 同一次改动里删掉一条注释、同时在任一改动的文件里新加一条文本相同的注释，会被当成移动，不报告。
-- Shell 文件按 Bash 语法解析，不支持通过 `zsh` shebang 识别脚本。删除 CRLF 行尾的注释可能改变 Bash 收到的参数，而校验未必能发现；由不换行空格分隔的多段注释可能无法只删中段。见 [#30](https://github.com/AtticusZeller/no-comments/issues/30)。
+- Shell 文件按 Bash 语法解析，不支持通过 `zsh` shebang 识别脚本。改写校验保留反引号内部和词尾续行后的可疑注释内容；遇到疑似误识别的 heredoc 结束标记或扩展通配符时，命令拒绝确认改写。`check` 和 `audit` 仍按原有语法树提取注释。
 - `check` 和 `audit` 遇到非 UTF-8 文件或 Python 解析失败时警告并跳过；Python 语法受运行工具的 Python 版本限制。`strip` 和 `verify-strip` 遇到非 UTF-8 源码会报错。UTF-8 可以带字节顺序标记（BOM）。
 - `check` 和 `audit` 会对无法解析的目标 TypeScript 或 TSX 文件报错。模块属性里的 Unicode 换行、同文本注释的定位和换行后的重导出 `with` 仍有边界问题，见 [#32](https://github.com/AtticusZeller/no-comments/issues/32)。
 - TypeScript 和 TSX 的清理仍需跑项目自己的类型检查。`verify-strip` 可能漏报编译指令覆盖范围变化或非法尾逗号，也可能误识别 `@jsxRuntime` 或拒绝合法的自动分号插入写法。见 [#35](https://github.com/AtticusZeller/no-comments/issues/35)。
