@@ -53,7 +53,7 @@
 `verify-strip` 读取 base 版本（`git cat-file`）和工作区版本。`strip` 和 `verify-strip` 复用 hook 的解析方式比较代码，不另写一套：
 
 - Python：`ast.parse` 后去掉所有单独成句的字符串，以及 `pass` 和单独的 `...`，再比较 `ast.dump`。`ast` 本身不含注释；去掉 `pass` 和 `...` 是因为删掉唯一的 docstring 后要补一个占位语句。删掉的 docstring 按「所属的类或函数名」比对两边，列成提示。
-- Shell：用 `langs/shell.py` 定位注释，按 LF 分行比较，保留代码中的 CR 和注释末尾的 CR 数量。`strip` 拒绝改写 CRLF 行上的注释。校验不从代码中排除反引号或可能接在续行前一个词上的候选；遇到疑似误识别的 heredoc 结束标记或扩展通配符时拒绝比较。这些保护不影响 `check` 和 `audit` 的提取。真实 Bash 回归验证改写不改变输出。
+- Shell：用 `langs/shell.py` 定位注释，按 LF 分行比较，保留代码中的 CR 和注释末尾的 CR 数量。`strip` 拒绝改写 CRLF 行上的注释。校验不从代码中排除反引号或可能接在续行前一个词上的候选；从 heredoc 重定向所在行到最后一个正文结束按原始字节比较；解析树漏掉后续正文且无法确认结束位置时，保留到文件末尾。遇到疑似误识别的结束标记或扩展通配符时拒绝比较。这些保护不影响 `check` 和 `audit` 的提取。真实 Bash 回归验证改写不改变输出。
 - Python 和 Shell 的 `strip` 用 ASCII 空白处理代码边界。部分删除注释时，从 `comment_segments` 提取的段起点和文本长度得到 Unicode 分隔范围。
 - `strip` 和 `verify-strip` 在原始字节上比较生效的 shebang；Python 文件还用 `tokenize.detect_encoding` 检查生效的编码声明。
 - TypeScript 和 TSX：复用注释范围与兼容语法树，比较去掉注释后的节点结构和 token，保留模块修饰符、属性、字面量和 JSX 文本子节点。比较时把跨行块注释中的换行按真实换行解析，并规范化尾逗号。编译指令单独比较；`strip` 改写后用同一比较验证。

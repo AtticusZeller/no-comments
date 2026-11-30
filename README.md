@@ -198,7 +198,7 @@ addopts = "--jaxtyping-packages=my_pkg,beartype.beartype"
 ## 已知局限
 
 - 同一次改动里删掉一条注释、同时在任一改动的文件里新加一条文本相同的注释，会被当成移动，不报告。
-- Shell 文件按 Bash 语法解析，不支持通过 `zsh` shebang 识别脚本。改写校验保留反引号内部和词尾续行后的可疑注释内容；遇到疑似误识别的 heredoc 结束标记或扩展通配符时，命令拒绝确认改写。`check` 和 `audit` 仍按原有语法树提取注释。
+- Shell 文件按 Bash 语法解析，不支持通过 `zsh` shebang 识别脚本。改写校验保留反引号内部和词尾续行后的可疑注释内容；从 heredoc 重定向所在行到最后一个正文结束，改写校验保留原始字节；遇到疑似误识别的结束标记或扩展通配符时，命令拒绝确认改写。`check` 和 `audit` 仍按原有语法树提取注释。
 - `check` 和 `audit` 遇到非 UTF-8 文件或 Python 解析失败时警告并跳过；Python 语法受运行工具的 Python 版本限制。`strip` 和 `verify-strip` 遇到非 UTF-8 源码会报错。UTF-8 可以带字节顺序标记（BOM）。
 - `check` 和 `audit` 会对无法解析的目标 TypeScript 或 TSX 文件报错。模块属性里的 Unicode 换行、同文本注释的定位和换行后的重导出 `with` 仍有边界问题，见 [#32](https://github.com/AtticusZeller/no-comments/issues/32)。
 - TypeScript 和 TSX 的清理仍需跑项目自己的类型检查。`verify-strip` 可能漏报编译指令覆盖范围变化或非法尾逗号，也可能误识别 `@jsxRuntime` 或拒绝合法的自动分号插入写法。见 [#35](https://github.com/AtticusZeller/no-comments/issues/35)。
