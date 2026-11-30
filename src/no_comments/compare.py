@@ -1,9 +1,8 @@
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Mapping, Sequence, Set
-from itertools import takewhile
 
 from no_comments.diff import Replacement
-from no_comments.langs import Comment, Kind
+from no_comments.langs import Comment, DeclarationIdentity, Kind
 
 Key = tuple[Kind, str]
 Pool = Counter[Key]
@@ -24,29 +23,19 @@ def _in_ranges(comments: Sequence[Comment], ranges: Iterable[range]) -> Iterator
         yield comments[start:end]
 
 
-def _matching_tokens(before: tuple[bytes, ...], after: tuple[bytes, ...]) -> int:
-    return sum(1 for _ in takewhile(lambda pair: pair[0] == pair[1], zip(before, after, strict=False)))
-
-
-def _match_prefixes(candidates: Sequence[Comment], matches: Sequence[Comment]) -> Iterator[Comment]:
-    remaining = dict.fromkeys(matches)
-    by_prefix: dict[tuple[bytes, ...], list[Comment]] = defaultdict(list)
-    for match in reversed(matches):
-        by_prefix[match.code_prefix].append(match)
-    unmatched = []
+def _match_declarations(candidates: Sequence[Comment], matches: Sequence[Comment]) -> list[Comment]:
+    by_name: dict[DeclarationIdentity | None, list[Comment]] = defaultdict(list)
+    for match in matches:
+        by_name[match.declaration].append(match)
+    paired = []
+    seen: set[DeclarationIdentity] = set()
     for candidate in candidates:
-        if exact := by_prefix.get(candidate.code_prefix):
-            match = exact.pop()
-            del remaining[match]
-            yield match
-        else:
-            unmatched.append(candidate)
-    for candidate in sorted(unmatched, key=lambda c: not c.code_prefix):
-        match = max(
-            remaining, key=lambda c: _matching_tokens(candidate.code_prefix, c.code_prefix)
-        )
-        del remaining[match]
-        yield match
+        name = candidate.declaration
+        if name is None or name in seen or len(by_name[name]) != 1:
+            return []
+        seen.add(name)
+        paired.append(by_name[name][0])
+    return paired
 
 
 def retained_comments(
@@ -67,13 +56,11 @@ def retained_comments(
                 new_by_key[comment.key].append(comment)
         for key, candidates in old_by_key.items():
             matches = new_by_key.get(key, [])
-            if len(matches) > len(candidates) and any(c.code_prefix for c in candidates):
-                retained.update(_match_prefixes(candidates, matches))
-                used.update(candidates)
-            else:
-                for candidate, match in zip(candidates, matches, strict=False):
-                    used.add(candidate)
-                    retained.add(match)
+            if len(matches) > len(candidates):
+                matches = _match_declarations(candidates, matches) or matches
+            for candidate, match in zip(candidates, matches, strict=False):
+                used.add(candidate)
+                retained.add(match)
     return retained
 
 
