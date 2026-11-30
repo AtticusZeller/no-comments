@@ -4,6 +4,7 @@ from enum import Enum
 
 _MARKERS = re.compile(r"^[#\s]+")
 _SEGMENT = re.compile(r"(?:\s{2,}|\s(?=#\s))(?=#)")
+_BLOCK_MARGIN = re.compile(r"^[ \t]*\* ?", re.MULTILINE)
 
 
 class Kind(Enum):
@@ -36,6 +37,22 @@ class Comment:
         return self.kind, self.body
 
 
+@dataclass(frozen=True)
+class CommentSpan:
+    comment: Comment
+    start: int
+    end: int
+    wrapper: tuple[int, int] | None = None
+
+
+def block_comment(
+    line: int, col: int, text: str, end_line: int, *, file_header: bool = False
+) -> Comment:
+    body = _BLOCK_MARGIN.sub("", text[2:-2])
+    content = "\n".join(row.strip() for row in body.splitlines()).strip()
+    return Comment(line, col, text, content=content, end_line=end_line, file_header=file_header)
+
+
 def comment_segments(line: int, col: int, text: str) -> list[Comment]:
     starts = [0]
     for match in _SEGMENT.finditer(text):
@@ -49,4 +66,8 @@ def comment_segments(line: int, col: int, text: str) -> list[Comment]:
 
 
 class ParseError(Exception):
+    pass
+
+
+class SyntaxParseError(ParseError):
     pass

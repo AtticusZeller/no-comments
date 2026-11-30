@@ -1,6 +1,7 @@
 - id: no-comments
   name: no-comments
-  description: Reject newly added comments (Python, Shell, TypeScript, TSX).
+  description: >-
+    Reject new comments in Python, Shell, TypeScript, JavaScript, and JSONC.
   entry: no-comments check
   language: python
-  types_or: [python, pyi, shell, ts, tsx]
+  types: [file, text]

@@ -10,7 +10,8 @@ import time
 from pathlib import Path
 
 from no_comments.allow import is_allowed
-from no_comments.cli import EXTENSIONS, EXTRACTORS, shebang_language
+from no_comments.cli import EXTRACTORS
+from no_comments.detect import source_language
 from no_comments.langs import ParseError
 
 FINDING = re.compile(r"^(.*?):(\d+):(\d+): (NC00\d) (comment|docstring) not allowed: ")
@@ -24,23 +25,19 @@ def git(cwd, *args, check=True):
     return proc.stdout
 
 
-def language(path, source):
-    return EXTENSIONS.get(Path(path).suffix) or shebang_language(source.split("\n", 1)[0].encode())
-
-
 def comments_at(cwd, rev, paths):
     found = {}
     for path in paths:
         try:
-            source = git(cwd, "show", f"{rev}:{path}").decode("utf-8-sig")
-        except (RuntimeError, UnicodeDecodeError):
+            data = git(cwd, "show", f"{rev}:{path}")
+        except RuntimeError:
             continue
-        lang = language(path, source)
+        lang = source_language(Path(path), data)
         if lang is None:
             continue
         try:
-            found[path] = (lang, EXTRACTORS[lang](source))
-        except ParseError:
+            found[path] = (lang, EXTRACTORS[lang](data.decode("utf-8-sig")))
+        except (ParseError, UnicodeDecodeError):
             continue
     return found
 

@@ -7,7 +7,12 @@ from pathlib import Path
 
 import yaml
 
-from no_comments.allow import COMMON_PREFIXES, PYTHON_PREFIXES, SHELL_PREFIXES
+from no_comments.allow import (
+    COMMON_PREFIXES,
+    JAVASCRIPT_PREFIXES,
+    PYTHON_PREFIXES,
+    SHELL_PREFIXES,
+)
 from no_comments.langs.typescript import BIOME_PREFIX, REFERENCE_PREFIX
 from no_comments.report import CODES
 
@@ -18,7 +23,8 @@ SCOPES = {
     "通用": COMMON_PREFIXES,
     "Python": PYTHON_PREFIXES,
     "Shell": SHELL_PREFIXES,
-    "TypeScript、TSX": (BIOME_PREFIX, REFERENCE_PREFIX),
+    "TypeScript、TSX、JavaScript": (BIOME_PREFIX, REFERENCE_PREFIX),
+    "JavaScript": JAVASCRIPT_PREFIXES,
 }
 
 
@@ -78,7 +84,19 @@ def test_frontend_templates_call_check_with_staged_filenames(repo):
     repo.write("-dash.d.ts", "declare const inWorktree: string;\n")
     repo.stage("src/space name.tsx", "const view = <p>{/* forbidden */}</p>;\n")
     repo.stage("src/generated/client.ts", "// generated\n")
-    repo.stage("plain.js", "// ignored\n")
+    frontend = {
+        "vite.config.js": "// forbidden\n",
+        "view.jsx": "// forbidden\n",
+        "eslint.config.mjs": "// forbidden\n",
+        "postcss.config.cjs": "// forbidden\n",
+        "frontend/tsconfig.json": "// forbidden\n{}\n",
+        "jsconfig.node.json": "// forbidden\n{}\n",
+        ".vscode/settings.json": "// forbidden\n{}\n",
+        "biome.jsonc": "// forbidden\n{}\n",
+    }
+    for name, source in frontend.items():
+        repo.stage(name, source)
+    repo.stage("package.json", "{} // ignored\n")
     repo.write("unstaged.ts", "// not staged\n")
     uvx = repo.write(
         "bin/uvx",
@@ -88,8 +106,10 @@ def test_frontend_templates_call_check_with_staged_filenames(repo):
     uvx.chmod(0o755)
     env = {**os.environ, "PATH": f"{uvx.parent}{os.pathsep}{os.environ['PATH']}"}
     lefthook = yaml.safe_load(README.split("```yaml\n# lefthook.yml\n")[1].split("```")[0])
-    run = lefthook["pre-commit"]["jobs"][0]["run"]
-    command = run.replace("{staged_files}", shlex.join(["-dash.d.ts", "src/space name.tsx"]))
+    job = lefthook["pre-commit"]["jobs"][0]
+    candidates = ["-dash.d.ts", "src/space name.tsx", *frontend, "package.json"]
+    assert job["glob"] == "**/*.{ts,tsx,js,jsx,mjs,cjs,json,jsonc}"
+    command = job["run"].replace("{staged_files}", shlex.join(candidates))
     for hook in (command, HUSKY):
         result = subprocess.run(
             ["sh", "-c", hook], env=env, capture_output=True, text=True, check=False
@@ -97,10 +117,11 @@ def test_frontend_templates_call_check_with_staged_filenames(repo):
         violations = [line for line in result.stdout.splitlines() if " NC001 " in line]
         assert result.returncode != 0, result.stdout + result.stderr
         assert result.stderr == ""
-        assert violations == [
+        assert violations == sorted([
             "-dash.d.ts:1:1: NC001 comment not allowed: // forbidden",
             "src/space name.tsx:1:18: NC001 comment not allowed: /* forbidden */",
-        ]
+            *(f"{name}:1:1: NC001 comment not allowed: // forbidden" for name in frontend),
+        ])
 
 
 def test_husky_template_does_not_start_uvx_for_excluded_files(repo):

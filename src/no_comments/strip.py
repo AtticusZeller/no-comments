@@ -1,17 +1,12 @@
 import ast
-import codecs
 import os
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from no_comments.detect import (
-    EXTENSIONS,
-    effective_shebang,
-    shebang_language,
-)
+from no_comments.detect import effective_shebang, source_language
 from no_comments.diff import _git_bytes, git
-from no_comments.langs import ParseError, python, shell, typescript
+from no_comments.langs import ParseError, jsonc, python, shell, typescript
 
 DOCSTRING_HINT = (
     "删掉的 docstring 可能被 typer、click、FastAPI 等框架当作帮助文本或接口描述读取（`__doc__`），"
@@ -73,10 +68,6 @@ def changed_header(before: bytes, after: bytes, lang: str) -> str | None:
     return None
 
 
-def _shebang_language(data: bytes | None) -> str | None:
-    return shebang_language((data or b"").removeprefix(codecs.BOM_UTF8).split(b"\n", 1)[0])
-
-
 def _decode(data: bytes | None, label: str) -> str:
     if data is None:
         return ""
@@ -93,13 +84,6 @@ def _base_blob(base: str, path: str) -> bytes | None:
     if b" blob " not in listed.split(b"\t", 1)[0]:
         return None
     return _git_bytes("cat-file", "blob", f"{base}:{path}")
-
-
-def _language(path: str, base_source: bytes | None, work_source: bytes | None) -> str | None:
-    suffix = Path(path).suffix
-    if suffix in EXTENSIONS:
-        return EXTENSIONS[suffix]
-    return _shebang_language(work_source) or _shebang_language(base_source)
 
 
 def verify(base: str, files: Sequence[str]) -> StripReport:
@@ -129,7 +113,9 @@ def verify(base: str, files: Sequence[str]) -> StripReport:
         disk = root / path
         work_bytes = disk.read_bytes() if disk.is_file() else None
         base_bytes = _base_blob(base, path)
-        lang = _language(path, base_bytes, work_bytes)
+        lang = source_language(Path(path), work_bytes or b"") or source_language(
+            Path(path), base_bytes or b""
+        )
         if lang is None:
             continue
         try:
@@ -154,6 +140,10 @@ def verify(base: str, files: Sequence[str]) -> StripReport:
                     ]
             elif lang == "shell":
                 same = shell.code_lines(base_source) == shell.code_lines(work_source)
+            elif lang == "jsonc":
+                before = (jsonc.parse(base_source.encode()).value,) if base_bytes is not None else ()
+                after = (jsonc.parse(work_source.encode()).value,) if work_bytes is not None else ()
+                same = before == after
             else:
                 changed = typescript.changed_directives(
                     typescript.compiler_directives(base_source, lang),

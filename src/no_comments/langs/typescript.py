@@ -6,12 +6,13 @@ from dataclasses import dataclass
 import tree_sitter_typescript
 from tree_sitter import Language, Node, Parser, Query, QueryCursor
 
-from no_comments.langs import Comment, ParseError
+from no_comments.langs import Comment, CommentSpan, SyntaxParseError, block_comment
 
 _TS = Language(tree_sitter_typescript.language_typescript())
 _TSX = Language(tree_sitter_typescript.language_tsx())
-_PARSERS = {language: Parser(language) for language in (_TS, _TSX)}
-_QUERIES = {language: Query(language, "(comment) @comment") for language in (_TS, _TSX)}
+LANGUAGES = {"typescript": _TS, "tsx": _TSX, "javascript": _TSX}
+_PARSERS = {language: Parser(language) for language in set(LANGUAGES.values())}
+_QUERIES = {language: Query(language, "(comment) @comment") for language in _PARSERS}
 _SEGMENT = re.compile(r"[ \t]+(?=//)(?!//(?:[a-zA-Z0-9-]+\.)+[a-zA-Z0-9-]+(?=[/:?#\s]|$))")
 BIOME_PREFIX = "biome-ignore"
 REFERENCE_PREFIX = "<reference"
@@ -19,13 +20,10 @@ _BIOME_SELECTOR = r"(?:format|(?:lint|assist|syntax)(?:/[\w-]+){0,2})(?:\([^\r\n
 _BIOME = re.compile(rf"{BIOME_PREFIX}(?:[ \t]+{_BIOME_SELECTOR})+[ \t]*:[ \t]*\S")
 _ATTRIBUTE = re.compile(r"""([a-z-]+)[ \t]*=[ \t]*(?:"([^"\r\n]*)"|'([^'\r\n]*)')""")
 _REFERENCE = re.compile(rf"{REFERENCE_PREFIX}(?:[ \t]+{_ATTRIBUTE.pattern})+[ \t]*/>")
-_BLOCK_MARGIN = re.compile(r"^[ \t]*\* ?", re.MULTILINE)
-
 
 _LINE_BREAK = re.compile(rb"[\r\n]|\xe2\x80[\xa8\xa9]")
 _NO_LINE_BREAK_AFTER = {"return", "throw", "break", "continue", "yield", "async"}
 _NO_LINE_BREAK_BEFORE = {"++", "--", "=>"}
-TS_LANGUAGES = {"typescript", "tsx"}
 Syntax = tuple[tuple[str, bytes], ...]
 _OPTIONAL_COMMA_LISTS = {
     "arguments",
@@ -56,14 +54,6 @@ _PRAGMA_LABELS = {
 
 
 @dataclass(frozen=True)
-class CommentSpan:
-    comment: Comment
-    start: int
-    end: int
-    wrapper: tuple[int, int] | None = None
-
-
-@dataclass(frozen=True)
 class CompilerDirective:
     name: str
     start: int
@@ -76,7 +66,7 @@ class CompilerDirective:
         return self.text, self.target
 
 
-class TypeScriptParseError(ParseError):
+class TypeScriptParseError(SyntaxParseError):
     pass
 
 
@@ -105,6 +95,13 @@ def is_directive(comment: Comment) -> bool:
             comment.file_header and not comment.text.startswith("////") and _reference(comment.body)
         )
     return _BIOME.match(comment.body) is not None
+
+
+def is_javascript_compiler_directive(comment: Comment) -> bool:
+    if not comment.file_header:
+        return False
+    names, _ = _directive_names(comment.text, comment.file_header)
+    return any(name == "@ts-check" or name.startswith("@jsx") for name in names)
 
 
 def _line_comments(row: int, col: int, text: str, file_header: bool) -> list[Comment]:
@@ -311,7 +308,7 @@ def _comment_nodes(root: Node, language: Language) -> list[Node]:
 
 
 def comment_spans(data: bytes, lang: str) -> list[CommentSpan]:
-    language = _TSX if lang == "tsx" else _TS
+    language = LANGUAGES[lang]
     root = _parse(data, language, {})
     lines = data.split(b"\n")
     header_end = _header_end(root)
@@ -331,19 +328,16 @@ def comment_spans(data: bytes, lang: str) -> list[CommentSpan]:
                 start = node.start_byte + len(text[: item.col - col].encode())
                 comments.append(CommentSpan(item, start, start + len(item.text.encode()), wrapper))
         else:
-            body = _BLOCK_MARGIN.sub("", text[2:-2])
-            content = "\n".join(line.strip() for line in body.splitlines()).strip()
-            item = Comment(row + 1, col, text, content=content, end_line=node.end_point.row + 1)
+            item = block_comment(
+                row + 1, col, text, node.end_point.row + 1, file_header=node.start_byte < header_end
+            )
             comments.append(CommentSpan(item, node.start_byte, node.end_byte, wrapper))
     return comments
 
 
-def extract(source: str) -> list[Comment]:
-    return [span.comment for span in comment_spans(source.encode(), "typescript")]
+def extract(source: str, lang: str = "typescript") -> list[Comment]:
+    return [span.comment for span in comment_spans(source.encode(), lang)]
 
-
-def extract_tsx(source: str) -> list[Comment]:
-    return [span.comment for span in comment_spans(source.encode(), "tsx")]
 
 
 def _jsx_text(text: bytes) -> bytes:
@@ -411,7 +405,7 @@ def _suppression_target(data: bytes, end: int, token_offsets: list[int]) -> int:
 
 def compiler_directives(source: str, lang: str) -> list[CompilerDirective]:
     data = source.encode()
-    language = _TSX if lang == "tsx" else _TS
+    language = LANGUAGES[lang]
     root = _parse(data, language, {})
     header_end = _header_end(root)
     directives = []
@@ -470,7 +464,7 @@ def _normalize_comment_breaks(data: bytes, language: Language, root: Node) -> by
 def code_signature(source: str, lang: str) -> Syntax:
     data = source.encode()
     extras: dict[int, Syntax] = {}
-    language = _TSX if lang == "tsx" else _TS
+    language = LANGUAGES[lang]
     root = _parse(data, language, extras)
     normalized = _normalize_comment_breaks(data, language, root)
     if normalized is not data:

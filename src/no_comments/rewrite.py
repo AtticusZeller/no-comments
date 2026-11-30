@@ -11,9 +11,11 @@ from no_comments.allow import is_allowed
 from no_comments.detect import detect_language, through_symlink
 from no_comments.langs import (
     Comment,
+    CommentSpan,
     Kind,
     ParseError,
     comment_segments,
+    jsonc,
     python,
     shell,
     typescript,
@@ -25,6 +27,7 @@ _LOCATION = re.compile(r"(.+):([1-9][0-9]*):([1-9][0-9]*)")
 _AUDIT = re.compile(r"(.+?:[1-9][0-9]*:[1-9][0-9]*): NC00[12] \w+ not allowed: ")
 _DECISIONS = {"DELETE", "KEEP", "WORKAROUND", "ENCODE"}
 _APPLY = {"DELETE", "KEEP"}
+_SLASH_LANGUAGES = {*typescript.LANGUAGES, "jsonc"}
 
 
 @dataclass(frozen=True)
@@ -252,11 +255,11 @@ def checked_actions(
         comment = found.get(key)
         if comment is None or audit.get(review.location) != format_violation(review.name, comment):
             raise ParseError(f"{review.location}: does not match the saved audit output")
-        if lang in typescript.TS_LANGUAGES:
+        if lang in _SLASH_LANGUAGES:
             if is_allowed(lang, comment):
                 raise ParseError(f"{review.location}: comment is allowed by default")
             if review.decision == "KEEP":
-                ts_keep_body(review)
+                slash_keep_body(review)
         elif review.decision == "KEEP":
             if not (review.suggestion.startswith("# KEEP: ") and review.suggestion[8:].strip()):
                 raise ParseError(f"{review.location}: expected a '# KEEP: …' suggestion")
@@ -269,7 +272,7 @@ def checked_actions(
     return actions
 
 
-def ts_keep_body(review: Review) -> str:
+def slash_keep_body(review: Review) -> str:
     text = review.suggestion
     if text.startswith("// "):
         body = text[3:]
@@ -282,23 +285,25 @@ def ts_keep_body(review: Review) -> str:
         or not body[6:].strip()
         or re.search(r"[\r\n\u2028\u2029]|\*/", body)
     ):
-        raise ParseError(f"{review.location}: expected a single TypeScript KEEP comment")
+        raise ParseError(f"{review.location}: expected '// KEEP: …' or '/* KEEP: … */'")
     return body
 
 
-_TS_BLANK = re.compile(r"[\s\ufeff]*")
-_TS_NEWLINE = re.compile(rb"\r\n|[\r\n]|\xe2\x80[\xa8\xa9]")
+_SLASH_BLANK = re.compile(r"[\s\ufeff]*")
+_JS_NEWLINES = re.compile(rb"\r\n|[\r\n]|\xe2\x80[\xa8\xa9]")
 
 
-def _ts_edit(data: bytes, span: typescript.CommentSpan, action: Review) -> tuple[int, int, bytes]:
+def _slash_edit(
+    data: bytes, span: CommentSpan, action: Review, newlines: re.Pattern[bytes]
+) -> tuple[int, int, bytes]:
     start, end = span.start, span.end
     original = data[start:end]
-    newline = _TS_NEWLINE.search(original)
+    newline = newlines.search(original)
     line_comment = original.startswith(b"//")
-    line_end = _TS_NEWLINE.search(data, end)
+    line_end = newlines.search(data, end)
     suffix_end = line_end.start() if line_end is not None else len(data)
     if action.decision == "KEEP":
-        body = ts_keep_body(action).encode()
+        body = slash_keep_body(action).encode()
         if line_comment:
             return start, end, b"// " + body
         separator = newline[0] if newline and data[end:suffix_end].strip(b" \t") else b" "
@@ -321,37 +326,46 @@ def _ts_edit(data: bytes, span: typescript.CommentSpan, action: Review) -> tuple
     return start, end, b""
 
 
-def _apply_ts_edits(data: bytes, edits: list[tuple[int, int, bytes]]) -> bytes:
+def _apply_slash_edits(
+    data: bytes, edits: list[tuple[int, int, bytes]], newlines: re.Pattern[bytes]
+) -> bytes:
     parts = []
     pos = row = 0
     affected: set[int] = set()
     for start, end, replacement in sorted(edits):
         intact = data[pos:start]
-        row += len(_TS_NEWLINE.findall(intact))
-        end_row = row + len(_TS_NEWLINE.findall(replacement))
+        row += len(newlines.findall(intact))
+        end_row = row + len(newlines.findall(replacement))
         affected.update(range(row, end_row + 1))
         parts.extend((intact, replacement))
         row = end_row
         pos = end
     parts.append(data[pos:])
     output = b"".join(parts)
-    lines = _TS_NEWLINE.split(output)
-    endings = [*_TS_NEWLINE.findall(output), b""]
+    lines = newlines.split(output)
+    endings = [*newlines.findall(output), b""]
     return b"".join(
         line + ending
         for i, (line, ending) in enumerate(zip(lines, endings, strict=True))
-        if i not in affected or not _TS_BLANK.fullmatch(line.decode())
+        if i not in affected or not _SLASH_BLANK.fullmatch(line.decode())
     )
 
 
-def rewrite_typescript(
+def rewrite_slash_comments(
     path: Path, reviews: list[Review], audit: dict[str, str], data: bytes, source: str, lang: str
 ) -> bytes | None:
     original = source.encode()
     try:
-        spans = typescript.comment_spans(original, lang)
+        document = jsonc.parse(original) if lang == "jsonc" else None
+        if document is None:
+            spans = typescript.comment_spans(original, lang)
+            directives = typescript.compiler_directives(source, lang)
+            newlines = _JS_NEWLINES
+        else:
+            spans = document.comments
+            directives = []
+            newlines = jsonc.NEWLINES
         located = {(span.comment.line, span.comment.col): span for span in spans}
-        directives = typescript.compiler_directives(source, lang)
         protected = {
             key: directive.name
             for key, span in located.items()
@@ -376,33 +390,37 @@ def rewrite_typescript(
         for key, action in actions.items():
             span = located[key]
             if span.wrapper not in remove_wrappers:
-                edits.append(_ts_edit(original, span, action))
-        rewritten = _apply_ts_edits(original, edits)
+                edits.append(_slash_edit(original, span, action, newlines))
+        rewritten = _apply_slash_edits(original, edits, newlines)
         output = (codecs.BOM_UTF8 if data.startswith(codecs.BOM_UTF8) else b"") + rewritten
         if reason := changed_header(data, output, lang):
             raise ParseError(reason)
-        rewritten_source = rewritten.decode()
-        changed = typescript.changed_directives(
-            directives, typescript.compiler_directives(rewritten_source, lang)
-        )
-        if changed:
-            raise ParseError(
-                f"rewriting would change compiler directive {', '.join(changed)}; use WORKAROUND or ENCODE"
+        if document is None:
+            rewritten_source = rewritten.decode()
+            changed = typescript.changed_directives(
+                directives, typescript.compiler_directives(rewritten_source, lang)
             )
-        if typescript.code_signature(source, lang) != typescript.code_signature(
-            rewritten_source, lang
-        ):
+            if changed:
+                raise ParseError(
+                    f"rewriting would change compiler directive {', '.join(changed)}; use WORKAROUND or ENCODE"
+                )
+            same = typescript.code_signature(source, lang) == typescript.code_signature(
+                rewritten_source, lang
+            )
+            rewritten_spans = typescript.comment_spans(rewritten, lang)
+        else:
+            rewritten_document = jsonc.parse(rewritten)
+            same = document.value == rewritten_document.value
+            rewritten_spans = rewritten_document.comments
+        if not same:
             raise ParseError("rewriting would change code")
         expected = Counter(span.comment.key for key, span in located.items() if key not in actions)
         expected.update(
-            (Kind.COMMENT, ts_keep_body(action))
+            (Kind.COMMENT, slash_keep_body(action))
             for action in actions.values()
             if action.decision == "KEEP"
         )
-        if (
-            Counter(span.comment.key for span in typescript.comment_spans(rewritten, lang))
-            != expected
-        ):
+        if Counter(span.comment.key for span in rewritten_spans) != expected:
             raise ParseError("rewritten comments do not match the review")
         return output
     except ParseError as exc:
@@ -422,8 +440,8 @@ def rewrite(path: Path, reviews: list[Review], audit: dict[str, str]) -> bytes |
         raise ParseError(f"{path}: {exc}") from exc
     except UnicodeDecodeError as exc:
         raise ParseError(f"{path}: not UTF-8") from exc
-    if lang in typescript.TS_LANGUAGES:
-        return rewrite_typescript(path, reviews, audit, data, source, lang)
+    if lang in _SLASH_LANGUAGES:
+        return rewrite_slash_comments(path, reviews, audit, data, source, lang)
     extract = python.extract if lang == "python" else shell.extract
     comments = extract(source)
     found = {(c.line, c.col): c for c in comments}

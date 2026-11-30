@@ -1,18 +1,18 @@
 import argparse
-import codecs
 import os
 import re
 import sys
 from collections.abc import Callable, Sequence
+from functools import partial
 from pathlib import Path
 
 from no_comments import report
 from no_comments.allow import is_allowed
 from no_comments.compare import new_comments, pool, retained_comments
 from no_comments.detect import (
-    EXTENSIONS,
     detect_language,
-    shebang_language,
+    path_language,
+    source_language,
     through_symlink,
 )
 from no_comments.diff import (
@@ -23,15 +23,23 @@ from no_comments.diff import (
     git,
     read_blobs,
 )
-from no_comments.langs import Comment, ParseError, python, shell, typescript
+from no_comments.langs import (
+    Comment,
+    ParseError,
+    SyntaxParseError,
+    jsonc,
+    python,
+    shell,
+    typescript,
+)
 from no_comments.rewrite import run_strip
 from no_comments.strip import run_verify_strip
 
 EXTRACTORS: dict[str, Callable[[str], list[Comment]]] = {
     "python": python.extract,
     "shell": shell.extract,
-    "typescript": typescript.extract,
-    "tsx": typescript.extract_tsx,
+    "jsonc": jsonc.extract,
+    **{lang: partial(typescript.extract, lang=lang) for lang in typescript.LANGUAGES},
 }
 
 
@@ -39,18 +47,12 @@ def parse(source: str, lang: str) -> list[Comment]:
     return EXTRACTORS[lang](source)
 
 
-def source_language(name: str, data: bytes) -> str | None:
-    return EXTENSIONS.get(Path(name).suffix) or shebang_language(
-        data.removeprefix(codecs.BOM_UTF8).split(b"\n", 1)[0]
-    )
-
-
 def load_comments(name: str, data: bytes, lang: str, *, warn: bool = True) -> list[Comment]:
     try:
         if lang == "python":
             python.require_utf8(data)
         return parse(data.decode("utf-8-sig"), lang)
-    except typescript.TypeScriptParseError as exc:
+    except SyntaxParseError as exc:
         if warn:
             raise ParseError(f"{name}: {exc}") from exc
     except (ParseError, UnicodeDecodeError) as exc:
@@ -62,7 +64,7 @@ def load_comments(name: str, data: bytes, lang: str, *, warn: bool = True) -> li
 def previous_comments(rev: str, paths: list[str]) -> dict[str, list[Comment]]:
     versions = {}
     for path, data in read_blobs(rev, paths).items():
-        if (lang := source_language(path, data)) is not None:
+        if (lang := source_language(Path(path), data)) is not None:
             versions[path] = load_comments(path, data, lang, warn=False)
     return versions
 
@@ -73,7 +75,7 @@ def run_check(files: Sequence[str], extra: Sequence[re.Pattern[str]]) -> int:
     snapshot = refs[1] if refs else ""
     bases = base_revisions(refs)
     changes = collect_changes(
-        refs, lambda path: Path(path).suffix in EXTENSIONS, shebang_revisions=[snapshot, *bases]
+        refs, lambda path: path_language(Path(path)) is not None, shebang_revisions=[snapshot, *bases]
     )
     if not any(c.new_path in targets and c.added for c in changes):
         return 0
@@ -89,7 +91,7 @@ def run_check(files: Sequence[str], extra: Sequence[re.Pattern[str]]) -> int:
         if path is None or path not in blobs:
             continue
         data = blobs[path]
-        if (lang := source_language(path, data)) is None:
+        if (lang := source_language(Path(path), data)) is None:
             continue
         languages[path] = lang
         comments = load_comments(path, data, lang, warn=path in targets and bool(change.added))

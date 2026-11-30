@@ -9,7 +9,7 @@
 | 模块 | 职责 |
 | --- | --- |
 | `cli.py` | 解析参数，串起 `check`、`audit`、`strip`、`verify-strip` 的流程，决定退出码 |
-| `detect.py` | 按扩展名或 shebang 判断语言 |
+| `detect.py` | 为命令和回放统一按路径或 shebang 判断语言，包括按名称或目录识别 JSONC |
 | `strip.py` | `verify-strip`：判断工作区相对 base 是否只改了注释和 docstring |
 | `rewrite.py` | `strip`：先用原始 audit 核对审查表，再按原坐标逆序应用 DELETE 和 KEEP |
 | `diff.py` | 调用 git：列出改动文件，解析新增行号和旧路径，确定旧版本 ref，批量读取旧版本内容 |
@@ -19,7 +19,8 @@
 | `langs/__init__.py` | `Comment`、`Kind`、`ParseError`，以及把一行里接连的几段注释拆开的 `comment_segments` |
 | `langs/python.py` | 用 `tokenize` 提取注释，用 `ast` 提取单独成句的字符串 |
 | `langs/shell.py` | 用 tree-sitter-bash 提取 `comment` 节点 |
-| `langs/typescript.py` | 用 Tree-sitter 的 TypeScript 和 TSX 语法提取 `comment` 节点，识别指令和注释范围 |
+| `langs/typescript.py` | 用同一套 Tree-sitter 实现为 TypeScript、TSX 和 JavaScript 提取注释、识别指令和比较代码 |
+| `langs/jsonc.py` | 定位注释和尾逗号，用空白保留偏移后交给标准库解析 JSON 值 |
 
 ### 数据流
 
@@ -45,7 +46,7 @@
 - 比较前先规范化文本。注释取去掉开头所有 `#` 和空白后的内容，这样取消注释一段代码时其中原有的注释不算新增；docstring 用 `inspect.cleandoc` 规范缩进，挪进类里重新缩进不算新增。
 - Python 和 Shell 用 `comment_segments` 切分注释 token，再逐段放行和比较。去掉 `#` 和空白后为空的段并入下一段，避免把 `#   # 注释` 拆出空注释。
 - `ast.parse` 时屏蔽 `SyntaxWarning`，用户代码里的非法转义不会在 hook 输出里留下无文件名的警告。
-- 按语法识别注释，不用正则：Python 注释用 `tokenize`，单独成句的字符串用 `ast`，Shell、TypeScript 和 TSX 用 Tree-sitter。字符串、heredoc、模板和 JSX 文本里的注释符号不参与提取。TypeScript 的多行块注释按整个行号范围匹配新增行，输出保持每条违规一行。
+- 按语法识别注释，不用正则：Python 注释用 `tokenize`，单独成句的字符串用 `ast`，Shell、TypeScript、TSX 和 JavaScript 用 Tree-sitter。JSONC 先识别字符串、注释和分隔符，再解析 JSON。字符串、heredoc、模板和 JSX 文本里的注释符号不参与提取。多行块注释按整个行号范围匹配新增行，输出保持每条违规一行。
 - TypeScript 兼容解析在任何嵌套层级查找 Tree-sitter 定位的模块修饰符和属性。先用 import 语法核验属性，再在用于解析的副本中掩去兼容内容，保留注释及其字节坐标；文件必须重新解析成功，且属性须属于模块声明。`check` 比较时将解析失败的旧版本视为空。
 
 ### 清理校验
@@ -55,8 +56,9 @@
 - Python：`ast.parse` 后去掉所有单独成句的字符串，以及 `pass` 和单独的 `...`，再比较 `ast.dump`。`ast` 本身不含注释；去掉 `pass` 和 `...` 是因为删掉唯一的 docstring 后要补一个占位语句。删掉的 docstring 按「所属的类或函数名」比对两边，列成提示。
 - Shell：用 `langs/shell.py` 定位注释，去掉注释和不影响语法的行尾空白及空行，保留被转义的空白和终止续行的空行，再逐行比较。
 - `strip` 和 `verify-strip` 在原始字节上比较生效的 shebang；Python 文件还用 `tokenize.detect_encoding` 检查生效的编码声明。
-- TypeScript 和 TSX：复用注释范围与兼容语法树，比较去掉注释后的节点结构和 token，保留模块修饰符、属性、字面量和 JSX 文本子节点。比较时把跨行块注释中的换行按真实换行解析，并规范化尾逗号。编译指令单独比较；`strip` 改写后用同一比较验证。
-- 文件一侧不存在时按空文件处理，所以新增或删除含代码的文件算代码改动。改名用 `--no-renames` 拆成删除和新增。
+- TypeScript、TSX 和 JavaScript：复用注释范围与兼容语法树，比较去掉注释后的节点结构和 token，保留模块修饰符、属性、字面量和 JSX 文本子节点。比较时把跨行块注释中的换行按真实换行解析，并规范化尾逗号。编译指令单独比较；`strip` 改写后用同一比较验证。
+- JSONC：`strip` 和 `verify-strip` 比较同一解析器返回的值。数字保留精确的十进制值，并与布尔值区分；新增或删除 JSONC 文件算值改动。
+- 其他语言的文件一侧不存在时按空文件处理，所以新增或删除含代码的文件算代码改动。改名用 `--no-renames` 拆成删除和新增。
 
 ### clean-comments skill
 
@@ -89,7 +91,7 @@ pre-commit install
 - 运行依赖只有 `tree-sitter`、`tree-sitter-bash` 和 `tree-sitter-typescript`。由 `tests/test_docs.py` 强制。
 - 改放行规则时，同时改 `allow.py`、README 的放行表和对应测试。由 `tests/test_docs.py` 强制两边一致。
 - 改规则编号时，同时改 `report.CODES` 和 README。由 `tests/test_docs.py` 强制。
-- 新增语言时：在 `langs/` 下加一个模块实现 `extract(source: str) -> list[Comment]`，再更新 `detect.EXTENSIONS`、`.pre-commit-hooks.yaml` 里的 `types_or`、README 中支持的语言，并补测试。靠评审保证。
+- 新增语言时，先复用 `langs/` 中适用的解析逻辑，再更新 `detect.path_language`、README 支持范围和 `check`、`audit`、`strip`、`verify-strip` 的行为测试。pre-commit 把常规文本文件交给 CLI，JSONC 不依赖 `identify` 的扩展名标签；由 `test_try_repo_blocks_violation_then_passes` 覆盖。
 - 改 README「规则」一节时，同步检查 `skills/clean-comments/references/reviewer.md` 和 `encodings.md` 是否要跟着改。改了 `references/` 下的文件，按 `tests/fixtures/cleanup/expected.md` 人工跑一遍样例。靠评审保证。
 - skill 用到了 CLI 的新功能时，必须在同一个 PR 里升版本号，合并后马上打 tag：`main` 上的 skill 会立即被 `npx skills add` 拉到，它写死的版本必须已经存在。靠评审保证。
 - 不实现 issue 以外的功能；遇到需要决定的分歧，开 issue 记录，不自行扩展范围。靠评审保证。

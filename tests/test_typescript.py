@@ -5,7 +5,7 @@ import pytest
 from no_comments.allow import is_allowed
 from no_comments.cli import main
 from no_comments.langs import Kind
-from no_comments.langs.typescript import extract, extract_tsx
+from no_comments.langs.typescript import extract
 
 
 def test_tree_sitter_extracts_only_real_comments():
@@ -18,7 +18,7 @@ def test_tree_sitter_extracts_only_real_comments():
         "/**\r\n * Documentation\r\n */\r\n"
         "const el = <p>// JSX text /* text */{/* JSX comment */}</p>;\n"
     )
-    comments = extract_tsx(source)
+    comments = extract(source, "tsx")
     assert [(item.line, item.col, item.body) for item in comments] == [
         (2, 42, "interpolation"),
         (4, 14, "trailing"),
@@ -70,14 +70,14 @@ def test_check_and_audit_report_all_typescript_comment_kinds(repo, capsys):
     )
     repo.stage("a.ts", "// line\n/** JSDoc */\nexport const a = 1; /* first\nsecond */\n")
     repo.stage("view.tsx", "export const view = <p>{/* JSX */}</p>;\n")
-    repo.stage("plain.js", "// not checked\n")
+    repo.stage("plain.json", "{} // not checked\n")
     expected = [
         "a.ts:1:1: NC001 comment not allowed: // line",
         "a.ts:2:1: NC001 comment not allowed: /** JSDoc */",
         r"a.ts:3:21: NC001 comment not allowed: /* first\nsecond */",
         "view.tsx:1:25: NC001 comment not allowed: /* JSX */",
     ]
-    paths = ["env.d.ts", "a.ts", "view.tsx", "plain.js"]
+    paths = ["env.d.ts", "a.ts", "view.tsx", "plain.json"]
     assert main(["check", *paths]) == 1
     assert capsys.readouterr().out.splitlines()[:5] == [*expected, ""]
     assert main(["audit", *paths]) == 0
