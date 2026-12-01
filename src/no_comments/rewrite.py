@@ -89,31 +89,29 @@ def read_audit(audit: Path) -> dict[str, str]:
 def erase_segments(
     offset: int,
     body: str,
-    segments: list[Comment],
+    cols: list[int],
     selected: list[Review | None],
     lang: str,
 ) -> list[Edit]:
     edits = []
     i = 0
-    while i < len(segments):
+    while i < len(cols):
         if selected[i] is None:
             i += 1
             continue
         first = i
-        while i < len(segments) and selected[i] is not None:
+        while i < len(cols) and selected[i] is not None:
             i += 1
-        start = segments[first].col - 1
-        if first:
-            previous = segments[first - 1]
-            left = previous.col - 1 + len(previous.text)
-        else:
-            prefix = body[:start]
-            left = shell.separator_start(prefix) if lang == "shell" else len(prefix.rstrip(" \t\f"))
-        if i == len(segments):
+        start = cols[first]
+        blanks = " \t" if lang == "shell" else None
+        left = len(body[:start].rstrip(blanks))
+        if i == len(cols):
+            if first == 0 and lang == "shell":
+                left = shell.separator_start(body[:start])
             edits.append(Edit(offset + left, offset + len(body)))
         else:
             gap = " " if first and start - left == 1 else ""
-            edits.append(Edit(offset + start, offset + segments[i].col - 1, gap))
+            edits.append(Edit(offset + start, offset + cols[i], gap))
     if selected[-1] is None:
         end = len(body.rstrip(" \t"))
         if end < len(body):
@@ -147,7 +145,7 @@ def comment_edits(
         if review is None or review.decision == "KEEP":
             target = statement_starts.get(row, row)
             insertions[target].append(comment.text if review is None else review.suggestion)
-    blanks = " \t" if lang == "shell" else " \t\f"
+    blanks = " \t" if lang == "shell" else None
     standalone = {
         row
         for row, segments in by_line.items()
@@ -170,7 +168,9 @@ def comment_edits(
             end = starts[row] + len(body) if continued else starts[row + 1]
             edits.append(Edit(starts[row], end))
         else:
-            edits.extend(erase_segments(starts[row], body, segments, selected, lang))
+            edits.extend(
+                erase_segments(starts[row], body, [c.col - 1 for c in segments], selected, lang)
+            )
         keep = [r.suggestion for r in selected if r is not None and r.decision == "KEEP"]
         if keep:
             target = row
