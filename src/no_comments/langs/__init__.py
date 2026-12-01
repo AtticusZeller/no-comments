@@ -5,7 +5,6 @@ from enum import Enum
 _MARKERS = re.compile(r"^[#\s]+")
 _SEGMENT = re.compile(r"(?:\s{2,}|\s(?=#\s))(?=#)")
 _BLOCK_MARGIN = re.compile(r"^[ \t]*\* ?", re.MULTILINE)
-DeclarationIdentity = tuple[str, tuple[bytes, ...]]
 
 
 class Kind(Enum):
@@ -23,7 +22,6 @@ class Comment:
     end_line: int = 0
     file_header: bool = False
     git_lines: range | None = field(default=None, compare=False)
-    declaration: DeclarationIdentity | None = field(default=None, compare=False)
 
     @property
     def diff_lines(self) -> range:

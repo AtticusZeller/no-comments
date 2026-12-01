@@ -1,8 +1,8 @@
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from collections.abc import Iterable, Iterator, Mapping, Sequence, Set
 
 from no_comments.diff import Replacement
-from no_comments.langs import Comment, DeclarationIdentity, Kind
+from no_comments.langs import Comment, Kind
 
 Key = tuple[Kind, str]
 Pool = Counter[Key]
@@ -23,21 +23,6 @@ def _in_ranges(comments: Sequence[Comment], ranges: Iterable[range]) -> Iterator
         yield comments[start:end]
 
 
-def _match_declarations(candidates: Sequence[Comment], matches: Sequence[Comment]) -> list[Comment]:
-    by_name: dict[DeclarationIdentity | None, list[Comment]] = defaultdict(list)
-    for match in matches:
-        by_name[match.declaration].append(match)
-    paired = []
-    seen: set[DeclarationIdentity] = set()
-    for candidate in candidates:
-        name = candidate.declaration
-        if name is None or name in seen or len(by_name[name]) != 1:
-            return []
-        seen.add(name)
-        paired.append(by_name[name][0])
-    return paired
-
-
 def retained_comments(
     old: Sequence[Comment], new: Sequence[Comment], replaced: Sequence[Replacement]
 ) -> set[Comment]:
@@ -46,21 +31,15 @@ def retained_comments(
     used: set[Comment] = set()
     retained: set[Comment] = set()
     for before, after in zip(old_groups, new_groups, strict=True):
-        old_by_key: dict[Key, list[Comment]] = defaultdict(list)
-        new_by_key: dict[Key, list[Comment]] = defaultdict(list)
-        for comment in before:
-            if comment not in used:
-                old_by_key[comment.key].append(comment)
+        by_key: dict[Key, deque[Comment]] = defaultdict(deque)
+        for candidate in before:
+            if candidate not in used:
+                by_key[candidate.key].append(candidate)
         for comment in after:
-            if comment not in retained:
-                new_by_key[comment.key].append(comment)
-        for key, candidates in old_by_key.items():
-            matches = new_by_key.get(key, [])
-            if len(matches) > len(candidates):
-                matches = _match_declarations(candidates, matches) or matches
-            for candidate, match in zip(candidates, matches, strict=False):
-                used.add(candidate)
-                retained.add(match)
+            candidates = by_key.get(comment.key)
+            if candidates and comment not in retained:
+                used.add(candidates.popleft())
+                retained.add(comment)
     return retained
 
 
