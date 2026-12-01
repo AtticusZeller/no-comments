@@ -80,21 +80,21 @@ def test_strip_docstrings_uses_syntax_spans_and_keeps_empty_suites_valid(repo, c
 def test_strip_shell_uses_comment_nodes_and_preserves_crlf_and_bom(repo, capsys):
     path = repo.write("a.sh", "")
     path.write_bytes(
-        b"\xef\xbb\xbf#!/bin/bash\r\n# obsolete\r\n"
-        b'  printf "%s" "# literal"  # constraint  # obsolete\r\n'
-        b"cat <<EOF\r\n# heredoc\r\nEOF\r\n"
+        b"\xef\xbb\xbf#!/bin/bash\r\n# untouched\r\n# obsolete\n"
+        b'  printf "%s" "# literal"  # constraint  # obsolete\n'
+        b"cat <<EOF\n# heredoc\nEOF\n"
     )
     repo.commit()
     prepare(
         capsys,
-        "a.sh:2:1 | DELETE | redundant | - | -",
-        "a.sh:3:28 | KEEP | external | docs | # KEEP: external constraint",
-        "a.sh:3:42 | DELETE | redundant | - | -",
+        "a.sh:3:1 | DELETE | redundant | - | -",
+        "a.sh:4:28 | KEEP | external | docs | # KEEP: external constraint",
+        "a.sh:4:42 | DELETE | redundant | - | -",
     )
     assert run() == 0, capsys.readouterr().err
     assert path.read_bytes() == (
-        b"\xef\xbb\xbf#!/bin/bash\r\n  # KEEP: external constraint\r\n"
-        b'  printf "%s" "# literal"\r\ncat <<EOF\r\n# heredoc\r\nEOF\r\n'
+        b"\xef\xbb\xbf#!/bin/bash\r\n# untouched\r\n  # KEEP: external constraint\n"
+        b'  printf "%s" "# literal"\ncat <<EOF\n# heredoc\nEOF\n'
     )
     assert main(["verify-strip"]) == 0
 
@@ -130,6 +130,115 @@ def execute(*command):
     result = subprocess.run(command, check=True, capture_output=True)
     assert not result.stderr
     return result.stdout
+
+
+def test_shell_strip_refuses_crlf_comment_removal(repo, capsys):
+    path = repo.write("a.sh", "")
+    command = b'printf "<%s>\\n" foo'
+    tail = b'printf "next\\n"\n'
+    source = command + b"\t# stale\r\n" + tail
+    path.write_bytes(source)
+    repo.commit()
+    before = execute("bash", "a.sh")
+    prepare(capsys, "a.sh:1:21 | DELETE | redundant | - | -")
+    assert run() == 2
+    assert "CRLF" in capsys.readouterr().err
+    assert path.read_bytes() == source
+    assert execute("bash", "a.sh") == before == b"<foo>\nnext\n"
+    path.write_bytes(command + b"\r\n" + tail)
+    assert execute("bash", "a.sh") == b"<foo\r>\nnext\n"
+    assert main(["verify-strip"]) == 1
+    path.write_bytes(command + b"\n" + tail)
+    assert main(["verify-strip"]) == 1
+
+
+HEREDOC_NBSP_BODY = b"# Title\xc2\xa0# Subtitle  #Tag\n"
+
+
+@pytest.mark.parametrize(
+    ("source", "location", "deferred_nbsp_segment"),
+    [
+        (b'printf "<%s>\\n" foo\r# stale\r\n', "1:21", False),
+        (b'printf "<%s>\\n" foo\\\n# stale\r\n', "2:1", False),
+        (b'printf "<%s>\\n" foo\\\n# stale\n', "2:1", False),
+        (b'printf "<%s>\\n" foo\\ \\\n# stale\n', "2:1", False),
+        (b'printf "<%s>\\n" $(printf foo)\\\n# stale\n', "2:1", False),
+        (b'shopt -s extglob\nprintf "<%s>\\n" @(a|b)# stale\r\n', "2:23", False),
+        (b'shopt -s extglob\nprintf "<%s>\\n" foo\r# @(a|b)# stale\r\n', "2:21", False),
+        (b'shopt -s extglob\nprintf "<%s>\\n" @(a|b)#"one\n# literal\ntwo"\n', "3:1", False),
+        (b"shopt -s extglob\nprintf '<%s>\\n' @(a|b)#'one\n# literal\ntwo'\n", "3:1", False),
+        (b"cat <<EOF\nEOF\r\nfoo\r # literal\nEOF\n", "3:6", False),
+        (b"cat <<EOF\nEOF\r\n# literal\nEOF\n", "3:1", False),
+        (b"cat <<EOF\n EOF\n# literal\nEOF\n", "3:1", False),
+        (b"cat <<EOF\nEOF \n# literal\nEOF\n", "3:1", False),
+        (b"cat <<EOF\nleft\\\nEOF\n# literal\nEOF\n", "4:1", False),
+        (
+            b"cat /dev/fd/3 /dev/fd/4 3<<'HEADER' 4<<'BODY'\nheader\nHEADER\n"
+            + HEREDOC_NBSP_BODY + b"BODY\n",
+            "4:9",
+            True,
+        ),
+        (b"<<'EOF' cat\n" + HEREDOC_NBSP_BODY + b"EOF\n", "2:9", True),
+        (
+            b"3<<'HEADER' 4<<'BODY' cat /dev/fd/3 /dev/fd/4\nheader\nHEADER\n"
+            + HEREDOC_NBSP_BODY + b"BODY\n",
+            "4:9",
+            True,
+        ),
+        (b"printf '<%s>\\n' \"`printf '[%s]' foo\r\\\\ # literal\n`\"\n", "1:40", False),
+        (b"printf '<%s>\\n' \"`printf '[%s]' foo\\\\ # literal\n`\"\n", "1:39", False),
+        (b"printf '<%s>\\n' `printf '[%s]' foo\\\\ # literal\n`\n", "1:38", False),
+    ],
+    ids=[
+        "cr-before-hash",
+        "continued-word-crlf",
+        "continued-word-lf",
+        "escaped-blank",
+        "continued-substitution",
+        "extglob",
+        "extglob-with-cr",
+        "multiline-double-quote",
+        "multiline-single-quote",
+        "heredoc-inline-cr",
+        "heredoc-cr-terminator",
+        "heredoc-leading-space",
+        "heredoc-trailing-space",
+        "heredoc-continued-terminator",
+        "multiple-heredocs",
+        "leading-heredoc",
+        "multiple-leading-heredocs",
+        "backticks-with-cr",
+        "quoted-backticks",
+        "bare-backticks",
+    ],
+)
+def test_shell_strip_preserves_behavior_at_ambiguous_comment_boundaries(
+    repo, capsys, source, location, deferred_nbsp_segment
+):
+    path = repo.write("a.sh", "")
+    path.write_bytes(source)
+    repo.commit()
+    before = execute("bash", "a.sh")
+    prepare(capsys, f"a.sh:{location} | DELETE | redundant | - | -")
+    assert f"a.sh:{location}: NC001" in Path("audit.txt").read_text()
+    status = run()
+    if status != 0:
+        assert status == 2
+        assert path.read_bytes() == source
+    assert execute("bash", "a.sh") == before
+    if status == 0:
+        assert main(["verify-strip"]) == 0
+    if deferred_nbsp_segment:
+        assert status == 2
+        assert "rewritten comments do not match the review" in capsys.readouterr().err
+        return
+
+    row, col = map(int, location.split(":"))
+    lines = source.split(b"\n")
+    lines[row - 1] = lines[row - 1][: col - 1]
+    path.write_bytes(b"\n".join(lines))
+    assert execute("bash", "a.sh") != before
+    assert main(["verify-strip"]) != 0
 
 
 @pytest.mark.parametrize("space", [b" ", b"\t"], ids=["space", "tab"])
@@ -445,6 +554,24 @@ def test_strip_accepts_utf8_alias_and_bom(repo, capsys, header):
     assert path.read_bytes() == header + code + b"\n"
     assert execute(sys.executable, "a.py") == before == "é\n".encode()
     assert main(["verify-strip"]) == 0
+
+
+@pytest.mark.parametrize("name", ["a.py", "a.sh"])
+def test_strip_retains_existing_nbsp_segment_behavior(repo, capsys, name):
+    source = "# left\u00a0# middle  #right\n"
+    path = repo.write(name, source)
+    repo.commit()
+    prepare(capsys, f"{name}:1:8 | DELETE | redundant | - | -")
+    if name == "a.sh":
+        before = execute("bash", name)
+        assert run() == 2
+        assert "rewritten comments do not match the review" in capsys.readouterr().err
+        assert path.read_bytes() == source.encode()
+        assert execute("bash", name) == before
+    else:
+        assert run() == 0, capsys.readouterr().err
+        assert path.read_bytes() == "# left\u00a0 #right\n".encode()
+        assert main(["verify-strip"]) == 0
 
 
 def test_shell_strip_and_verify_treat_nbsp_as_a_command(repo, capsys):

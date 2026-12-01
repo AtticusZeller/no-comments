@@ -1,7 +1,7 @@
 import tree_sitter_bash
 from tree_sitter import Language, Node, Parser
 
-from no_comments.langs import Comment, comment_segments
+from no_comments.langs import Comment, ParseError, comment_segments
 
 _PARSER = Parser(Language(tree_sitter_bash.language()))
 
@@ -59,21 +59,65 @@ def statement_starts(source: str) -> dict[int, int]:
     return starts
 
 
-def code_lines(source: str) -> list[str]:
+def _check_comparison_context(root: Node, data: bytes, lines: list[str]) -> None:
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        start, end = node.start_byte, node.end_byte
+        if (
+            node.type == "subshell"
+            and start > 0
+            and data[start - 1] in b"@+?!*"
+            and data[end : end + 1] == b"#"
+        ):
+            raise ParseError("cannot safely compare Shell comments next to an extended glob")
+        if node.type == "heredoc_end":
+            row, col = node.start_point
+            prefix = data[start - col : start]
+            redirect = node.parent
+            assert redirect is not None
+            indentable = redirect.children[0].type == "<<-"
+            if (
+                (prefix.lstrip(b"\t") if indentable else prefix)
+                or node.end_point.column != len(lines[row].encode())
+                or (row > redirect.start_point.row + 1 and ends_with_escape(lines[row - 1]))
+            ):
+                raise ParseError("cannot safely compare Shell comments near a heredoc terminator")
+        stack.extend(node.children)
+
+
+def _inside_backticks(node: Node, data: bytes) -> bool:
+    parent = node.parent
+    while parent is not None:
+        if parent.type == "command_substitution" and data[parent.start_byte] == ord("`"):
+            return True
+        parent = parent.parent
+    return False
+
+
+def code_lines(source: str) -> list[tuple[str, int]]:
     data = source.encode("utf-8")
-    lines = data.split(b"\n")
+    lines = source.split("\n")
+    root = _PARSER.parse(data).root_node
+    _check_comparison_context(root, data, lines)
     comment_cols = {
         node.start_point.row: node.start_point.column
-        for node in _comment_nodes(_PARSER.parse(data).root_node)
+        for node in _comment_nodes(root)
+        if not _inside_backticks(node, data)
     }
     code = []
     continued = False
     for row, raw in enumerate(lines):
-        raw_line = raw[: comment_cols.get(row)].decode("utf-8")
-        line = raw_line.removesuffix("\r")
-        if line.strip(" \t") or continued:
-            code.append(line[: separator_start(line)])
-        continued = row not in comment_cols and ends_with_escape(raw_line)
+        col = comment_cols.get(row)
+        if continued and col == 0:
+            prefix = lines[row - 1][:-1]
+            if separator_start(prefix) == len(prefix):
+                col = None
+        line = raw if col is None else raw.encode()[:col].decode()
+        comment_cr = 0 if col is None else len(raw) - len(raw.rstrip("\r"))
+        if line.strip(" \t") or continued or comment_cr:
+            code.append((line[: separator_start(line)], comment_cr))
+        continued = col is None and ends_with_escape(raw)
     return code
 
 

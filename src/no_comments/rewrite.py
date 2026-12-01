@@ -430,6 +430,11 @@ def rewrite(path: Path, reviews: list[Review], audit: dict[str, str]) -> bytes |
     actions = checked_actions(found, reviews, audit, lang)
     if not actions:
         return None
+    if lang == "shell":
+        shell_lines = source.split("\n")
+        for (line, _), review in actions.items():
+            if shell_lines[line - 1].endswith("\r"):
+                raise ParseError(f"{review.location}: cannot remove a Shell comment from a CRLF line")
     lines = re.findall(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+", source)
     starts = list(accumulate(map(len, lines), initial=0))
     doc_edits = docstring_edits(source, lines, starts, actions) if lang == "python" else []
