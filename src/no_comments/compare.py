@@ -15,10 +15,10 @@ def pool(versions: Iterable[Sequence[Comment]]) -> Pool:
 def _in_ranges(comments: Sequence[Comment], ranges: Iterable[range]) -> Iterator[Sequence[Comment]]:
     start = end = 0
     for lines in ranges:
-        while start < len(comments) and comments[start].lines.stop <= lines.start:
+        while start < len(comments) and comments[start].diff_lines.stop <= lines.start:
             start += 1
         end = max(start, end)
-        while end < len(comments) and comments[end].line < lines.stop:
+        while end < len(comments) and comments[end].diff_lines.start < lines.stop:
             end += 1
         yield comments[start:end]
 
@@ -59,7 +59,7 @@ def new_comments(
         for comment in comments:
             if surplus[comment.key] <= 0 or (path, comment) in retained:
                 continue
-            if any(line in added for line in comment.lines):
+            if any(line in added for line in comment.diff_lines):
                 found.append((path, comment))
                 surplus[comment.key] -= 1
     return found

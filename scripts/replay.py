@@ -62,7 +62,8 @@ def rename_sources(cwd, parent, commit):
 
 def added_lines(cwd, parent, commit, path, source):
     if source is None:
-        total = len(git(cwd, "show", f"{commit}:{path}").splitlines())
+        data = git(cwd, "show", f"{commit}:{path}")
+        total = data.count(b"\n") + bool(data and not data.endswith(b"\n"))
         return set(range(1, total + 1))
     out = git(cwd, "diff", "--no-ext-diff", "-U0", f"{parent}:{source}", f"{commit}:{path}")
     lines = set()
@@ -79,7 +80,7 @@ def expected_counts(old, new, added):
         c.key
         for path, (_, items) in new.items()
         for c in items
-        if any(n in added[path] for n in c.lines)
+        if any(n in added[path] for n in c.diff_lines)
     )
     return {
         key: min(n, on_added[key])

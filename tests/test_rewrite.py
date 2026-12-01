@@ -589,6 +589,15 @@ def test_strip_preserves_restricted_line_break_in_block_comment(repo, capsys):
     assert main(["verify-strip"]) == 0
 
 
+def test_strip_preserves_prefix_update_after_multiline_comment(repo, capsys):
+    path = repo.write("a.ts", "let a = 1, b = 2;\na /* stale\u2028 */++b;\n")
+    repo.commit()
+    prepare(capsys, "a.ts:2:3 | DELETE | redundant | - | -")
+    assert run() == 0, capsys.readouterr().err
+    assert path.read_text() == "let a = 1, b = 2;\na \u2028++b;\n"
+    assert main(["verify-strip"]) == 0
+
+
 def test_strip_jsx_wrapper_retained_when_another_comment_is_kept(repo, capsys):
     path = repo.write(
         "a.tsx", "const view = <p>{/* remove */ /* KEEP: outside constraint */}</p>;\n"
