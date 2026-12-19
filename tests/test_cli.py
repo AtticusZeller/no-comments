@@ -20,7 +20,9 @@ ROOT = Path(__file__).resolve().parent.parent
         ("a.pyi", "", "python"),
         ("a.sh", "", "shell"),
         ("a.bash", "", "shell"),
-        ("a.js", "// x\n", None),
+        ("a.js", "// x\n", "javascript"),
+        ("a.json", "{}\n", None),
+        ("a.json", "#!/bin/bash\n", None),
         ("a.yaml", "# x\n", None),
         ("Dockerfile", "# x\n", None),
         ("tool", "#!/usr/bin/env python3\n", "python"),
@@ -59,8 +61,8 @@ def test_output_format_and_hint(repo, capsys):
 
 def test_unsupported_files_are_ignored(repo, capsys):
     repo.stage("config.yaml", "# yaml comment\n")
-    repo.stage("app.js", "// js comment\n")
-    assert main(["check", "config.yaml", "app.js"]) == 0
+    repo.stage("app.css", "/* css comment */\n")
+    assert main(["check", "config.yaml", "app.css"]) == 0
 
 
 def test_shebang_script_without_extension(repo, capsys):
@@ -218,6 +220,14 @@ def pre_commit(repo, home, *args):
         ("a.ts", "const x = 1;\n", "//"),
         ("env.d.ts", "declare const env: string;\n", "//"),
         ("a.tsx", "const view = <p />;\n", "//"),
+        ("a.js", "const x = 1;\n", "//"),
+        ("a.jsx", "const view = <p />;\n", "//"),
+        ("a.mjs", "export const x = 1;\n", "//"),
+        ("a.cjs", "module.exports = 1;\n", "//"),
+        ("tsconfig.build.json", "{}\n", "//"),
+        ("src/jsconfig.json", "{}\n", "//"),
+        (".vscode/settings.json", "{}\n", "//"),
+        ("biome.jsonc", "{}\n", "//"),
     ],
 )
 def test_try_repo_blocks_violation_then_passes(repo, pre_commit_home, name, source, marker):
@@ -490,13 +500,13 @@ def test_unrelated_large_files_are_not_diffed(repo, monkeypatch):
     real_git = diff.git
     monkeypatch.setattr(diff, "git", lambda *a: calls.append(a) or real_git(*a))
     repo.write("a.py", "x = 1\n")
-    repo.write("vendor.js", "a\n" * 1000)
+    repo.write("package-lock.json", '[\n' + '  0,\n' * 1000 + '  0\n]\n')
     repo.commit()
     repo.stage("a.py", "x = 2\n")
-    repo.stage("vendor.js", "b\n" * 1000)
+    repo.stage("package-lock.json", '[\n' + '  1,\n' * 1000 + '  1\n]\n')
     assert main(["check", "a.py"]) == 0
     content_diff = [c for c in calls if "-U0" in c]
-    assert content_diff and "vendor.js" not in content_diff[0] and "a.py" in content_diff[0]
+    assert content_diff and "package-lock.json" not in content_diff[0] and "a.py" in content_diff[0]
 
 
 @pytest.mark.parametrize(

@@ -1,17 +1,12 @@
 import ast
-import codecs
 import os
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from no_comments.detect import (
-    EXTENSIONS,
-    effective_shebang,
-    shebang_language,
-)
-from no_comments.diff import _git_bytes, git
-from no_comments.langs import ParseError, python, shell, typescript
+from no_comments.detect import effective_shebang, source_language
+from no_comments.diff import _git_bytes, git, snapshot_packages
+from no_comments.langs import ParseError, jsonc, python, shell, typescript
 
 DOCSTRING_HINT = (
     "删掉的 docstring 可能被 typer、click、FastAPI 等框架当作帮助文本或接口描述读取（`__doc__`），"
@@ -73,10 +68,6 @@ def changed_header(before: bytes, after: bytes, lang: str) -> str | None:
     return None
 
 
-def _shebang_language(data: bytes | None) -> str | None:
-    return shebang_language((data or b"").removeprefix(codecs.BOM_UTF8).split(b"\n", 1)[0])
-
-
 def _decode(data: bytes | None, label: str) -> str:
     if data is None:
         return ""
@@ -95,41 +86,53 @@ def _base_blob(base: str, path: str) -> bytes | None:
     return _git_bytes("cat-file", "blob", f"{base}:{path}")
 
 
-def _language(path: str, base_source: bytes | None, work_source: bytes | None) -> str | None:
-    suffix = Path(path).suffix
-    if suffix in EXTENSIONS:
-        return EXTENSIONS[suffix]
-    return _shebang_language(work_source) or _shebang_language(base_source)
+def _changed_paths(base: str) -> list[str]:
+    listed = _git_bytes(
+        "-c",
+        "core.quotepath=off",
+        "diff",
+        "--name-only",
+        "-z",
+        "--no-renames",
+        "--no-relative",
+        "--no-ext-diff",
+        "--no-textconv",
+        base,
+        "--",
+    )
+    return [path for path in listed.decode("utf-8", "replace").split("\0") if path]
 
 
 def verify(base: str, files: Sequence[str]) -> StripReport:
     git("rev-parse", "--verify", f"{base}^{{commit}}")
     root = Path(git("rev-parse", "--show-toplevel").strip()).resolve()
+    paths = _changed_paths(base)
+    changed_packages = [path for path in paths if Path(path).name == "package.json"]
+    if changed_packages:
+        return StripReport(changed=changed_packages)
     if files:
         paths = [
             os.path.relpath(Path(name).absolute().parent.resolve() / Path(name).name, root)
             for name in files
         ]
-    else:
-        listed = _git_bytes(
-            "-c",
-            "core.quotepath=off",
-            "diff",
-            "--name-only",
-            "-z",
-            "--no-renames",
-            "--no-relative",
-            "--no-ext-diff",
-            "--no-textconv",
-            base,
-        )
-        paths = [p for p in listed.decode("utf-8", "replace").split("\0") if p]
+        new_packages = [
+            path
+            for path in dict.fromkeys(paths)
+            if Path(path).name == "package.json"
+            and (root / path).is_file()
+            and not _git_bytes("ls-tree", "--full-tree", base, "--", path)
+        ]
+        if new_packages:
+            return StripReport(changed=new_packages)
     report = StripReport()
+    packages = snapshot_packages(base, paths)
     for path in paths:
         disk = root / path
         work_bytes = disk.read_bytes() if disk.is_file() else None
         base_bytes = _base_blob(base, path)
-        lang = _language(path, base_bytes, work_bytes)
+        work_lang = source_language(disk, work_bytes or b"")
+        base_lang = source_language(Path(path), base_bytes or b"", packages.get)
+        lang = work_lang or base_lang
         if lang is None:
             continue
         try:
@@ -138,7 +141,7 @@ def verify(base: str, files: Sequence[str]) -> StripReport:
                 python.require_utf8(work_bytes or b"")
             base_source = _decode(base_bytes, f"{path} ({base})")
             work_source = _decode(work_bytes, path)
-            if base_bytes == work_bytes:
+            if base_bytes == work_bytes and base_lang == work_lang:
                 continue
             if changed_header(base_bytes or b"", work_bytes or b"", lang):
                 report.changed.append(path)
@@ -154,17 +157,27 @@ def verify(base: str, files: Sequence[str]) -> StripReport:
                     ]
             elif lang == "shell":
                 same = shell.code_lines(base_source) == shell.code_lines(work_source)
+            elif lang in jsonc.LANGUAGES:
+                before = (
+                    (jsonc.parse(base_source.encode(), lang).value,) if base_bytes is not None else ()
+                )
+                after = (
+                    (jsonc.parse(work_source.encode(), lang).value,) if work_bytes is not None else ()
+                )
+                same = before == after
             else:
+                before_lang = base_lang or lang
+                after_lang = work_lang or lang
                 changed = typescript.changed_directives(
-                    typescript.compiler_directives(base_source, lang),
-                    typescript.compiler_directives(work_source, lang),
+                    typescript.compiler_directives(base_source, before_lang),
+                    typescript.compiler_directives(work_source, after_lang),
                 )
                 if changed:
                     report.directives[path] = changed
                     report.changed.append(path)
                     continue
-                same = typescript.code_signature(base_source, lang) == typescript.code_signature(
-                    work_source, lang
+                same = typescript.code_signature(base_source, before_lang) == typescript.code_signature(
+                    work_source, after_lang
                 )
         except ParseError as exc:
             raise ParseError(f"{path}: {exc}") from exc
@@ -177,7 +190,11 @@ def run_verify_strip(base: str, files: Sequence[str]) -> int:
     report = verify(base, files)
     for path in report.changed:
         directives = report.directives.get(path)
-        details = f" (compiler directive changed: {', '.join(directives)})" if directives else ""
+        details = ""
+        if Path(path).name == "package.json":
+            details = " (package.json changed)"
+        elif directives:
+            details = f" (compiler directive changed: {', '.join(directives)})"
         print(f"{path}: code changed{details}")
     for path, line, name in report.removed_docstrings:
         print(f"{path}:{line}: docstring removed from {name} ({base})")
