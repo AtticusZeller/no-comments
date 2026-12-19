@@ -124,7 +124,7 @@ class _Parsed:
     hidden_comments: list[Node]
 
     def comments(self, language: Language) -> list[Node]:
-        found = QueryCursor(_QUERIES[language]).captures(self.root).get("comment", [])
+        found = _comment_nodes(self.root, language)
         return sorted([*found, *self.hidden_comments], key=lambda node: node.start_byte)
 
     def tokens(self) -> Iterator[Node | _RecoveredToken]:
@@ -176,7 +176,7 @@ def is_javascript_compiler_directive(comment: Comment) -> bool:
         return True
     if not comment.file_header:
         return False
-    if comment.text.startswith("/*") and any(_jsx_runtime(comment.text)):
+    if comment.text.startswith("/*") and any(_jsx_runtime(comment.text[:-2])):
         return True
     names, _ = _directive_names(comment.text, comment.file_header)
     return any(name == "@ts-check" or name.startswith("@jsx") for name in names)
@@ -493,8 +493,7 @@ def _header_end(root: Node) -> int:
 
 
 def _comment_nodes(root: Node, language: Language) -> list[Node]:
-    matches = QueryCursor(_QUERIES[language]).captures(root).get("comment", [])
-    return sorted(matches, key=lambda node: node.start_byte)
+    return QueryCursor(_QUERIES[language]).captures(root).get("comment", [])
 
 
 def _line_starts(data: bytes) -> list[int]:
@@ -504,8 +503,8 @@ def _line_starts(data: bytes) -> list[int]:
 def comment_spans(data: bytes, lang: str) -> list[CommentSpan]:
     language = LANGUAGES[lang]
     parsed = _parse(data, lang)
-    line_starts = _line_starts(data)
     git_starts = [0, *(m.end() for m in re.finditer(rb"\n", data))]
+    line_starts = git_starts if lang in JAVASCRIPT_LANGUAGES else _line_starts(data)
     header_end = _header_end(parsed.root)
     comments = []
     for node in parsed.comments(language):
@@ -526,9 +525,7 @@ def comment_spans(data: bytes, lang: str) -> list[CommentSpan]:
             text = text.rstrip()
             marker = next(mark for mark in ANNEX_B_MARKERS if data.startswith(mark, start))
             item = Comment(line, col, text, content=text[len(marker) :].strip(), git_lines=git_lines)
-            comments.append(
-                CommentSpan(item, start, start + len(text.encode()), wrapper)
-            )
+            comments.append(CommentSpan(item, start, start + len(text.encode()), wrapper))
         elif text.startswith("//"):
             for item in _line_comments(line, col, text, start < header_end):
                 offset = start + len(text[: item.col - col].encode())
@@ -557,7 +554,7 @@ def _jsx_text(text: bytes) -> bytes:
     return b" ".join(line for line in cleaned if line)
 
 
-def _optional_trailing_comma(node: Node) -> bool:
+def _optional_trailing_comma(node: Node, *, tsx: bool = False) -> bool:
     parent = node.parent
     if node.type != "," or parent is None or parent.type not in _OPTIONAL_COMMA_LISTS:
         return False
@@ -572,6 +569,17 @@ def _optional_trailing_comma(node: Node) -> bool:
         after = after.next_sibling
     if before is None or not before.is_named or after is None or after.type not in {"]", "}", ")", ">"}:
         return False
+    if (
+        tsx
+        and parent.type == "type_parameters"
+        and parent.parent is not None
+        and parent.parent.type == "arrow_function"
+    ):
+        return (
+            before.child_by_field_name("constraint") is not None
+            or before.child_by_field_name("value") is not None
+            or sum(child.type == "type_parameter" for child in parent.named_children) > 1
+        )
     if parent.type == "formal_parameters":
         pattern = before.child_by_field_name("pattern")
         return pattern is None or pattern.type != "rest_pattern"
@@ -696,7 +704,7 @@ def compiler_directives(source: str, lang: str) -> list[CompilerDirective]:
         tokens = [
             token
             for token in parsed.tokens()
-            if not isinstance(token, Node) or not _optional_trailing_comma(token)
+            if not isinstance(token, Node) or not _optional_trailing_comma(token, tsx=lang == "tsx")
         ]
         token_starts = [token.start_byte for token in tokens]
         token_ends = [token.end_byte for token in tokens]
@@ -749,7 +757,11 @@ def code_signature(source: str, lang: str) -> Syntax:
     stack: list[tuple[Node, bool]] = [(parsed.root, False)]
     while stack:
         node, end = stack.pop()
-        if node.type in _COMMENT_NODES or _empty_jsx(node) or _optional_trailing_comma(node):
+        if (
+            node.type in _COMMENT_NODES
+            or _empty_jsx(node)
+            or _optional_trailing_comma(node, tsx=lang == "tsx")
+        ):
             continue
         if node.type == "jsx_text":
             if text := _jsx_text(data[node.start_byte : node.end_byte]):

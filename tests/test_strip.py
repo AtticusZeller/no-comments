@@ -246,6 +246,26 @@ def test_verify_strip_detects_ts_asi_and_meaningful_commas(repo, capsys, before,
     assert run(capsys) == (1, "a.ts: code changed\n")
 
 
+@pytest.mark.parametrize(
+    "name, source, required",
+    [
+        ("id.tsx", "const id = <T,>(x:T) => x", True),
+        ("id.tsx", "const id = <const T,>(x:T) => x", True),
+        ("id.tsx", "const id = async <T /* note */, /* end */>(x:T) => x", True),
+        ("id.ts", "const id = <T,>(x:T) => x", False),
+        ("id.tsx", "const id = <T extends unknown,>(x:T) => x", False),
+        ("id.tsx", "const id = <T = string,>(x:T) => x", False),
+        ("id.tsx", "const id = <T, U,>(x:T) => x", False),
+        ("id.tsx", "function id<T,>(x:T) { return x }", False),
+    ],
+)
+def test_verify_strip_type_parameter_disambiguation(repo, capsys, name, source, required):
+    repo.write(name, source + "\n")
+    repo.commit()
+    repo.write(name, "".join(source.rsplit(",", 1)) + "\n")
+    assert run(capsys) == ((1, f"{name}: code changed\n") if required else (0, ""))
+
+
 def test_verify_strip_preserves_dynamic_import_trailing_comma(repo, capsys):
     repo.write("dep.ts", "export const value = 1;\n")
     repo.write("a.ts", 'export const p = import("./dep");\n')

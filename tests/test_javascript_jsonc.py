@@ -101,6 +101,27 @@ def test_javascript_reports_inactive_and_lookalike_directives(repo, capsys):
     ]
 
 
+@pytest.mark.parametrize(
+    "comment, protected",
+    [
+        ("/* @jsxRuntime automatic */", "@jsxRuntime"),
+        ("/* Prose mentions @jsxRuntime choices. */", None),
+        ("/** Prose mentions @jsxRuntime choices. */", "JSDoc"),
+    ],
+)
+def test_javascript_verifies_jsx_runtime_separately_from_jsdoc(repo, capsys, comment, protected):
+    code = "const view = <p />;\n"
+    repo.write("view.jsx", comment + "\n" + code)
+    repo.commit()
+    repo.write("view.jsx", code)
+    assert main(["verify-strip"]) == int(protected is not None)
+    output = capsys.readouterr().out
+    if protected is None:
+        assert not output
+    else:
+        assert output == f"view.jsx: code changed (compiler directive changed: {protected})\n"
+
+
 def test_javascript_type_jsdoc_is_allowed_but_cannot_be_stripped(repo, capsys):
     name = "echo.mjs"
     anchor = "const other = 1;"
