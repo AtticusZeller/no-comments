@@ -31,7 +31,7 @@ repos:
 
 ### 什么算新增
 
-一条注释要同时满足两个条件才会被报告：它在这次新增或修改的行上；在这次改动涉及的所有文件里，同样的文本改动后比改动前出现得多。同一文件的 diff 替换块内，先按文本配对保留的注释，再分配新增次数；插入或删除代码行导致注释移位不影响配对。比较时忽略注释标记和首尾空白，`/* ... */` 块注释还忽略续行缩进和行首的装饰性 `*`。所以下面这些情况都不会被报：
+一条注释要同时满足两个条件才会被报告：它在这次新增或修改的行上；在这次改动涉及的所有文件里，同样的文本改动后比改动前出现得多。同一文件的 diff 替换块内，先按文本配对保留的注释，再分配新增次数。TypeScript 和 TSX 的诊断行号按语言的换行规则计算，Git diff 匹配仍按 Git 的 LF 行计算。比较时忽略注释标记和首尾空白，`/* ... */` 块注释还忽略续行缩进和行首的装饰性 `*`。所以下面这些情况都不会被报：
 
 - 给文件改名，包括改名时顺带改了别的内容；
 - 只改代码、不改注释，比如把 `x = 1  # note` 改成 `x = 2  # note`；
@@ -179,7 +179,7 @@ no-comments strip /tmp/review.txt --audit /tmp/audit.txt
 
 写入前，命令检查所有条目的位置、类型和前 60 个字符是否与原 audit 一致、路径是否经过符号链接，以及改写是否改变生效的 shebang 或 Python 编码声明。核对失败时退出 `2`，不写入任何文件。写入阶段遇到错误也退出 `2`，但不会撤销此前的写入，会报告已经写入的路径。
 
-`verify-strip` 比较 `--base`（默认 `HEAD`）和工作区。不传文件时，检查 Git diff 列出的受支持文件，不含未跟踪文件。即使显式指定其他文件，Git diff 中新增、删除或修改任一 `package.json` 都会返回 `1`；显式指定新建且未跟踪的 `package.json` 也一样。命令不解析这些清单来判断改动是否可放行。它比较去除普通注释后的代码，并列出 JavaScript、TypeScript 和 TSX 中发生变化的编译指令。对 JSONC，它比较解析后的值：键顺序和尾逗号不影响结果，数组顺序、值或文件存在性变化会被拦下。退出码 `0` 表示未检出代码改动，`1` 表示检出代码改动并列出文件，`2` 表示出错。删掉的 docstring 会单独列出，因为 typer、click、FastAPI 这类框架可能读取 `__doc__`。
+`verify-strip` 比较 `--base`（默认 `HEAD`）和工作区。不传文件时，检查 Git diff 列出的受支持文件，不含未跟踪文件。即使显式指定其他文件，Git diff 中新增、删除或修改任一 `package.json` 都会返回 `1`；显式指定新建且未跟踪的 `package.json` 也一样。命令不解析这些清单来判断改动是否可放行。它比较去除普通注释后的代码；对 JavaScript、TypeScript 和 TSX，只忽略合法的可选尾逗号。TSX 中 `<T,>(x: T) => x` 的逗号用来区分泛型箭头函数和 JSX，不能省略。动态 `import()` 的尾逗号取决于编译配置，因此保留比较。命令也会列出发生变化的编译指令，包括 `@ts-expect-error` 或 `@ts-ignore` 所覆盖的代码行变化。同一物理行有多条抑制指令时，以最后一条为准。对 JSONC，它比较解析后的值：键顺序和尾逗号不影响结果，数组顺序、值或文件存在性变化会被拦下。退出码 `0` 表示未检出代码改动，`1` 表示检出代码改动并列出文件，`2` 表示出错。删掉的 docstring 会单独列出，因为 typer、click、FastAPI 这类框架可能读取 `__doc__`。
 
 ```sh
 no-comments verify-strip --base HEAD
@@ -212,9 +212,9 @@ addopts = "--jaxtyping-packages=my_pkg,beartype.beartype"
 
 ## 已知局限
 
-- 同一次改动里删掉一条注释、同时在任一改动的文件里新加一条文本相同的注释，会被当成移动，不报告。
+- 同一次改动里删掉一条注释、同时在任一改动的文件里新加一条文本相同的注释，会被当成移动，不报告。同一替换块中有多条文本相同的注释时，报告位置可能指向旧注释，见 [#42](https://github.com/AtticusZeller/no-comments/issues/42)。
 - Shell 文件按 Bash 语法解析，不支持通过 `zsh` shebang 识别脚本。改写校验保留反引号内部和词尾续行后的可疑注释内容；遇到疑似误识别的 heredoc 结束标记或扩展通配符时，命令拒绝确认改写。由不换行空格分隔的多段 Shell 注释可能无法只删中段，见 [#43](https://github.com/AtticusZeller/no-comments/issues/43)。
 - `check` 和 `audit` 遇到非 UTF-8 文件或 Python 解析失败时警告并跳过；Python 语法受运行工具的 Python 版本限制。`strip` 和 `verify-strip` 遇到非 UTF-8 源码会报错。UTF-8 可以带字节顺序标记（BOM）。
-- `check` 和 `audit` 会对无法解析的目标 JavaScript、TypeScript、TSX 或 JSONC 文件报错。JavaScript 使用 TSX 语法提取注释，不代替运行时或项目的语法检查。模块属性里的 Unicode 换行、同文本注释的定位和换行后的重导出 `with` 仍有边界问题，见 [#32](https://github.com/AtticusZeller/no-comments/issues/32)。
+- `check` 和 `audit` 会对无法解析的目标 JavaScript、TypeScript、TSX 或 JSONC 文件报错。JavaScript 使用 TSX 语法提取注释，不代替运行时或项目的语法检查。模块属性的 `with` 在导入声明中可以另起一行，在重导出声明中必须与模块路径在同一行。
 - 含 `@` 或反斜杠（`\`）的 JavaScript JSDoc 不会被报告，即使这些字符只出现在正文、链接或反引号示例里。清理也不能改写其相邻的空白或普通注释，即使这些改动不影响编译结果。
-- JavaScript、TypeScript 和 TSX 的清理仍需跑项目自己的类型检查（如有）。`verify-strip` 可能漏报编译指令覆盖范围变化或非法尾逗号，也可能误识别 `@jsxRuntime` 或拒绝合法的自动分号插入写法。见 [#35](https://github.com/AtticusZeller/no-comments/issues/35)。
+- `verify-strip` 不执行类型检查。清理 JavaScript、TypeScript 和 TSX 后，仍需运行项目自己的类型检查（如有）。
